@@ -1,0 +1,38 @@
+# sarcastic
+
+A single-binary Go drop-in replacement for OpenStack Ironic tailored for [Metal3](https://metal3.io/).
+
+## Design Goals
+
+- **Drop-in Metal3 compatibility:** Implements the OpenStack Ironic v1 REST API surface (microversions `1.89`–`1.110`) consumed by unmodified upstream Metal3 Bare Metal Operator (BMO `v0.14` / `v0.15` / `main`) via Gophercloud v2.
+- **Redfish + Virtual Media first:** Pure Layer-3 HTTPS bare-metal provisioning—no IPMI, PXE/iPXE, TFTP, or DHCP/dnsmasq required.
+- **Dell iDRAC Tier-1 support:** First-class Redfish OEM quirks layer for Dell PowerEdge (iDRAC9/iDRAC10), including Lifecycle Controller job queues, BIOS registries, DUP firmware updates, and PERC hardware RAID.
+- **Full Metal3 CRD parity:** Supports `BareMetalHost`, `HardwareData`, `DataImage`, `HostFirmwareSettings`, `HostFirmwareComponents`, RAID, hardware health (`1.109`), servicing, and deploy abort (`1.110`).
+- **Pragmatic ramdisk path:** Reuses upstream Ironic Python Agent (IPA) initially behind `internal/agent.Client`, enabling a clean swap to a native Go ramdisk agent later.
+
+## Quick Start
+
+```bash
+make all
+./bin/sarcastic --listen :6385 --db sarcastic.db
+```
+
+Key endpoints:
+- `GET /v1` — Ironic v1 API version discovery (`1.1`–`1.110`)
+- `GET /v1/nodes`, `POST /v1/nodes`, `PATCH /v1/nodes/{id}`, `PUT /v1/nodes/{id}/states/{power,provision,raid}`, `GET/POST/DELETE /v1/nodes/{id}/vmedia`, `GET /v1/nodes/{id}/{inventory,bios,firmware}`
+- `GET /healthz` — Liveness/readiness probe
+- `GET /metrics` — Prometheus exposition metrics
+
+## Architecture
+
+- `cmd/sarcastic` — Single binary entrypoint (`--listen`, `--db`, `--basic-auth-user/pass`, `--power-sync-interval`), structured JSON logging (`slog`), graceful shutdown.
+- `internal/domain` — Bare-metal domain models and Ironic provision state machine (`fsm.go`).
+- `internal/engine` — Core node FSM orchestrator, per-node locking, async task runner with abort cancellation, and periodic power/health sync.
+- `internal/api/ironic` — Ironic v1 REST adapter, microversion negotiation, Basic Auth, RFC 6902 JSON Patch, and WSME/Pecan `error_message` envelopes.
+- `internal/store` — Storage interface with pure-Go SQLite WAL (`internal/store/sqlite`) and ephemeral in-memory (`internal/store/memory`) implementations.
+- `internal/bmc` — BMC driver interface, deterministic mock driver (`internal/bmc/mock`), and Dell iDRAC Redfish quirks (`internal/bmc/redfish/idrac`).
+- `internal/agent` — Ramdisk agent client interface decoupling IPA from a future native Go agent.
+- `internal/media` — Virtual media HTTPS serving, image cache, ISO9660 configdrive, and dynamic IPA boot ISO interfaces.
+- `internal/telemetry` — Zero-dependency Prometheus `/metrics` collector.
+- `test/contract` — Wire-compatibility contract tests running real upstream `gophercloud/v2` clients against `sarcastic` + SQLite WAL.
+- `docs/bmo-api-contract.md` — Audited BMO / Gophercloud wire-contract reference.

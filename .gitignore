@@ -1,0 +1,7 @@
+bin/
+*.db
+*.db-shm
+*.db-wal
+*.iso
+coverage.out
+.DS_Store

@@ -1,0 +1,165 @@
+package contract_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+
+	"github.com/gophercloud/gophercloud/v2"
+	"github.com/gophercloud/gophercloud/v2/openstack/baremetal/v1/nodes"
+	"github.com/gophercloud/gophercloud/v2/openstack/baremetal/v1/ports"
+
+	"github.com/sarcastic-metal/sarcastic/internal/api/ironic"
+	"github.com/sarcastic-metal/sarcastic/internal/bmc/mock"
+	"github.com/sarcastic-metal/sarcastic/internal/engine"
+	"github.com/sarcastic-metal/sarcastic/internal/store/sqlite"
+	"github.com/sarcastic-metal/sarcastic/internal/telemetry"
+)
+
+// inMemoryTransport routes real Gophercloud v2 HTTP requests directly to
+// sarcastic's http.Handler without opening a loopback TCP socket.
+type inMemoryTransport struct {
+	handler http.Handler
+}
+
+func (t inMemoryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	rec := httptest.NewRecorder()
+	t.handler.ServeHTTP(rec, req)
+	resp := rec.Result()
+	resp.Request = req
+	return resp, nil
+}
+
+func newGophercloudClient(t *testing.T) (*gophercloud.ServiceClient, *engine.Engine, func()) {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "contract.db")
+	st, err := sqlite.Open(dbPath)
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	metrics := telemetry.NewMetrics()
+	eng := engine.New(st, mock.New(), metrics, nil)
+	srv := ironic.NewServer(st, eng, ironic.Config{Metrics: metrics})
+
+	provider := &gophercloud.ProviderClient{
+		HTTPClient: http.Client{Transport: inMemoryTransport{handler: srv}},
+	}
+	client := &gophercloud.ServiceClient{
+		ProviderClient: provider,
+		Endpoint:       "http://sarcastic.local/v1/",
+		Type:           "baremetal",
+	}
+	// Negotiate BMO's baseline microversion (1.89)
+	client.Microversion = "1.89"
+
+	cleanup := func() {
+		eng.Wait()
+		_ = st.Close()
+	}
+	return client, eng, cleanup
+}
+
+func TestGophercloudV2BaremetalContract(t *testing.T) {
+	ctx := context.Background()
+	client, eng, cleanup := newGophercloudClient(t)
+	defer cleanup()
+
+	// 1. Create a Dell iDRAC node via Gophercloud v2
+	created, err := nodes.Create(ctx, client, nodes.CreateOpts{
+		Name:   "idrac-node-01",
+		Driver: "idrac-redfish",
+		DriverInfo: map[string]any{
+			"redfish_address":  "https://10.0.0.50",
+			"redfish_username": "root",
+			"redfish_password": "calvin",
+		},
+	}).Extract()
+	if err != nil {
+		t.Fatalf("gophercloud nodes.Create: %v", err)
+	}
+	if created.UUID == "" || created.ProvisionState != "enroll" {
+		t.Fatalf("unexpected created node: %+v", created)
+	}
+
+	// 2. Patch node via Gophercloud UpdateOpts (RFC 6902 JSON Patch)
+	updated, err := nodes.Update(ctx, client, created.UUID, nodes.UpdateOpts{
+		nodes.UpdateOperation{
+			Op:    nodes.AddOp,
+			Path:  "/instance_info/image_source",
+			Value: "https://images.local/coreos.raw",
+		},
+	}).Extract()
+	if err != nil {
+		t.Fatalf("gophercloud nodes.Update: %v", err)
+	}
+	if updated.InstanceInfo["image_source"] != "https://images.local/coreos.raw" {
+		t.Fatalf("instance_info not updated: %+v", updated.InstanceInfo)
+	}
+
+	// 3. Validate node via Gophercloud
+	validation, err := nodes.Validate(ctx, client, created.UUID).Extract()
+	if err != nil {
+		t.Fatalf("gophercloud nodes.Validate: %v", err)
+	}
+	if !validation.Power.Result || !validation.Management.Result {
+		t.Fatalf("expected valid power & management, got %+v", validation)
+	}
+
+	// 4. Create & list Ports via Gophercloud
+	port, err := ports.Create(ctx, client, ports.CreateOpts{
+		NodeUUID: created.UUID,
+		Address:  "00:11:22:33:44:55",
+	}).Extract()
+	if err != nil {
+		t.Fatalf("gophercloud ports.Create: %v", err)
+	}
+	if port.UUID == "" || port.Address != "00:11:22:33:44:55" {
+		t.Fatalf("unexpected port: %+v", port)
+	}
+
+	// 5. Drive Provision State: enroll -> manageable -> available -> active -> deleted
+	for _, target := range []nodes.TargetProvisionState{
+		nodes.TargetManage,
+		nodes.TargetProvide,
+		nodes.TargetActive,
+	} {
+		if err := nodes.ChangeProvisionState(ctx, client, created.UUID, nodes.ProvisionStateOpts{
+			Target: target,
+		}).ExtractErr(); err != nil {
+			t.Fatalf("ChangeProvisionState(%s): %v", target, err)
+		}
+		eng.Wait()
+	}
+
+	active, err := nodes.Get(ctx, client, created.UUID).Extract()
+	if err != nil {
+		t.Fatalf("nodes.Get: %v", err)
+	}
+	if active.ProvisionState != "active" || active.PowerState != "power on" {
+		t.Fatalf("expected active + power on, got state=%q power=%q", active.ProvisionState, active.PowerState)
+	}
+
+	// 6. Read BIOS & Firmware components via Gophercloud
+	biosList, err := nodes.ListBIOSSettings(ctx, client, created.UUID, nil).Extract()
+	if err != nil || len(biosList) == 0 {
+		t.Fatalf("ListBIOSSettings: len=%d err=%v", len(biosList), err)
+	}
+	fwList, err := nodes.ListFirmware(ctx, client, created.UUID).Extract()
+	if err != nil || len(fwList) == 0 {
+		t.Fatalf("ListFirmware: len=%d err=%v", len(fwList), err)
+	}
+
+	// 7. Deprovision & delete via Gophercloud
+	if err := nodes.ChangeProvisionState(ctx, client, created.UUID, nodes.ProvisionStateOpts{
+		Target: nodes.TargetDeleted,
+	}).ExtractErr(); err != nil {
+		t.Fatalf("ChangeProvisionState(deleted): %v", err)
+	}
+	eng.Wait()
+
+	if err := nodes.Delete(ctx, client, created.UUID).ExtractErr(); err != nil {
+		t.Fatalf("nodes.Delete: %v", err)
+	}
+}
