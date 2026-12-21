@@ -89,12 +89,19 @@ func NewServer(st store.Store, eng *engine.Engine, cfg Config) *Server {
 	mux.HandleFunc("PUT /v1/nodes/{id}/maintenance", s.handleSetMaintenance)
 	mux.HandleFunc("DELETE /v1/nodes/{id}/maintenance", s.handleClearMaintenance)
 
-	// Power, Provisioning, Boot & RAID states
+	// Power, Provisioning, Boot, BootMode, SecureBoot & RAID states
+	mux.HandleFunc("GET /v1/nodes/{id}/states", s.handleGetNodeStates)
 	mux.HandleFunc("PUT /v1/nodes/{id}/states/power", s.handleSetPowerState)
 	mux.HandleFunc("PUT /v1/nodes/{id}/states/provision", s.handleSetProvisionState)
+	mux.HandleFunc("PUT /v1/nodes/{id}/states/boot_mode", s.handleSetBootMode)
+	mux.HandleFunc("PUT /v1/nodes/{id}/states/secure_boot", s.handleSetSecureBoot)
 	mux.HandleFunc("PUT /v1/nodes/{id}/states/raid", s.handleSetRAIDConfig)
 	mux.HandleFunc("GET /v1/nodes/{id}/boot_device", s.handleGetBootDevice)
 	mux.HandleFunc("PUT /v1/nodes/{id}/boot_device", s.handleSetBootDevice)
+	mux.HandleFunc("GET /v1/nodes/{id}/management/boot_device", s.handleGetBootDevice)
+	mux.HandleFunc("PUT /v1/nodes/{id}/management/boot_device", s.handleSetBootDevice)
+	mux.HandleFunc("GET /v1/nodes/{id}/management/boot_device/supported", s.handleSupportedBootDevices)
+	mux.HandleFunc("GET /v1/nodes/{id}/vifs", s.handleListVIFs)
 
 	// Virtual Media (microversions 1.89 / 1.93)
 	mux.HandleFunc("GET /v1/nodes/{id}/vmedia", s.handleListVirtualMedia)
@@ -264,7 +271,7 @@ func (s *Server) handleListNodes(detail bool) http.HandlerFunc {
 			return
 		}
 
-		if detail || q.Get("detail") == "true" {
+		if detail || q.Get("detail") == "true" || q.Get("fields") != "" {
 			s.writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes})
 			return
 		}
@@ -447,6 +454,63 @@ func (s *Server) handleClearMaintenance(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(http.StatusAccepted)
 }
 
+func (s *Server) handleGetNodeStates(w http.ResponseWriter, r *http.Request) {
+	node, err := s.store.GetNode(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeError(w, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{
+		"power_state":            node.PowerState,
+		"target_power_state":     node.TargetPowerState,
+		"provision_state":        node.ProvisionState,
+		"target_provision_state": node.TargetProvisionState,
+		"last_error":             node.LastError,
+		"console_enabled":        false,
+		"raid_config":            node.RAIDConfig,
+		"boot_mode":              node.BootMode,
+		"secure_boot":            node.SecureBoot,
+	})
+}
+
+func (s *Server) handleSetBootMode(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil {
+		s.writeError(w, domain.BadRequest("provisioning engine not configured"))
+		return
+	}
+	var body struct {
+		Target string `json:"target"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		s.writeError(w, domain.BadRequest("invalid JSON payload: %v", err))
+		return
+	}
+	if err := s.engine.SetBootMode(r.Context(), r.PathValue("id"), body.Target); err != nil {
+		s.writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (s *Server) handleSetSecureBoot(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil {
+		s.writeError(w, domain.BadRequest("provisioning engine not configured"))
+		return
+	}
+	var body struct {
+		Target bool `json:"target"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		s.writeError(w, domain.BadRequest("invalid JSON payload: %v", err))
+		return
+	}
+	if err := s.engine.SetSecureBoot(r.Context(), r.PathValue("id"), body.Target); err != nil {
+		s.writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
 func (s *Server) handleSetPowerState(w http.ResponseWriter, r *http.Request) {
 	if s.engine == nil {
 		s.writeError(w, domain.BadRequest("provisioning engine not configured"))
@@ -507,6 +571,24 @@ func (s *Server) handleSetRAIDConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleSupportedBootDevices(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.store.GetNode(r.Context(), r.PathValue("id")); err != nil {
+		s.writeError(w, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{
+		"supported_boot_devices": []string{"cdrom", "disk", "pxe", "bios"},
+	})
+}
+
+func (s *Server) handleListVIFs(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.store.GetNode(r.Context(), r.PathValue("id")); err != nil {
+		s.writeError(w, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"vifs": []any{}})
 }
 
 func (s *Server) handleGetBootDevice(w http.ResponseWriter, r *http.Request) {
@@ -675,6 +757,15 @@ func (s *Server) handleListPorts(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeError(w, err)
 		return
+	}
+	if addr := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("address"))); addr != "" {
+		filtered := make([]*domain.Port, 0, 1)
+		for _, p := range ports {
+			if strings.ToLower(p.Address) == addr {
+				filtered = append(filtered, p)
+			}
+		}
+		ports = filtered
 	}
 	s.writeJSON(w, http.StatusOK, map[string]any{"ports": ports})
 }

@@ -361,11 +361,12 @@ func (d *Driver) SetBootDevice(ctx context.Context, ep bmc.Endpoint, cfg bmc.Boo
 				lastErr = err
 				continue
 			}
+			// Read-back verify: require BootSourceOverrideTarget to stick (some minimal
+			// BMCs like qemu-bmc treat BootSourceOverrideMode as a static string).
 			targetOK := cfg.Device == "" || strings.EqualFold(check.Boot.BootSourceOverrideTarget, wantTarget)
-			modeOK := wantMode == "" || check.Boot.BootSourceOverrideMode == "" || strings.EqualFold(check.Boot.BootSourceOverrideMode, wantMode)
-			if !targetOK || !modeOK {
-				lastErr = fmt.Errorf("bmc ignored boot override: got target=%q mode=%q, want target=%q mode=%q",
-					check.Boot.BootSourceOverrideTarget, check.Boot.BootSourceOverrideMode, wantTarget, wantMode)
+			if !targetOK {
+				lastErr = fmt.Errorf("bmc ignored boot override: got target=%q, want target=%q",
+					check.Boot.BootSourceOverrideTarget, wantTarget)
 				if err := sleepContext(ctx, d.verifyInterval); err != nil {
 					return err
 				}

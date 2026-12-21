@@ -107,7 +107,7 @@ func TestGophercloudV2BaremetalContract(t *testing.T) {
 		t.Fatalf("expected valid power & management, got %+v", validation)
 	}
 
-	// 4. Create & list Ports via Gophercloud
+	// 4. Create & query Ports by MAC address via Gophercloud (BMO bootMACAddress check)
 	port, err := ports.Create(ctx, client, ports.CreateOpts{
 		NodeUUID: created.UUID,
 		Address:  "00:11:22:33:44:55",
@@ -117,6 +117,30 @@ func TestGophercloudV2BaremetalContract(t *testing.T) {
 	}
 	if port.UUID == "" || port.Address != "00:11:22:33:44:55" {
 		t.Fatalf("unexpected port: %+v", port)
+	}
+	allPages, err := ports.List(client, ports.ListOpts{Address: "00:11:22:33:44:55"}).AllPages(ctx)
+	if err != nil {
+		t.Fatalf("gophercloud ports.List(address): %v", err)
+	}
+	matchedPorts, err := ports.ExtractPorts(allPages)
+	if err != nil || len(matchedPorts) != 1 || matchedPorts[0].UUID != port.UUID {
+		t.Fatalf("expected 1 port matching MAC, got %+v err=%v", matchedPorts, err)
+	}
+
+	// 4b. Management boot_device & supported boot devices via Gophercloud v2
+	supported, err := nodes.GetSupportedBootDevices(ctx, client, created.UUID).Extract()
+	if err != nil || len(supported) == 0 {
+		t.Fatalf("gophercloud nodes.GetSupportedBootDevices: %v %v", supported, err)
+	}
+	if err := nodes.SetBootDevice(ctx, client, created.UUID, nodes.BootDeviceOpts{
+		BootDevice: "cdrom",
+		Persistent: false,
+	}).ExtractErr(); err != nil {
+		t.Fatalf("gophercloud nodes.SetBootDevice: %v", err)
+	}
+	bd, err := nodes.GetBootDevice(ctx, client, created.UUID).Extract()
+	if err != nil || bd.BootDevice != "cdrom" {
+		t.Fatalf("gophercloud nodes.GetBootDevice: %+v err=%v", bd, err)
 	}
 
 	// 5. Drive Provision State: enroll -> manageable -> available -> active -> deleted

@@ -112,8 +112,14 @@ func EndpointFromNode(node *domain.Node) bmc.Endpoint {
 		return ""
 	}
 	verifyCA := true
-	if v, ok := node.DriverInfo["redfish_verify_ca"].(bool); ok {
+	switch v := node.DriverInfo["redfish_verify_ca"].(type) {
+	case bool:
 		verifyCA = v
+	case string:
+		lower := strings.ToLower(strings.TrimSpace(v))
+		if lower == "false" || lower == "0" || lower == "no" {
+			verifyCA = false
+		}
 	}
 	ep := bmc.Endpoint{
 		Address:    str("redfish_address"),
@@ -661,6 +667,48 @@ func (e *Engine) DetachVirtualMedia(ctx context.Context, ident string, deviceTyp
 	}
 	e.metrics.ObserveBMCCall("detach_vmedia", nil)
 	return nil
+}
+
+// SetBootMode updates a node's boot_mode (PUT /v1/nodes/{id}/states/boot_mode, microversion 1.76).
+func (e *Engine) SetBootMode(ctx context.Context, ident, mode string) error {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode != "uefi" && mode != "bios" {
+		return domain.BadRequest("invalid boot_mode %q: must be 'uefi' or 'bios'", mode)
+	}
+	node, err := e.store.GetNode(ctx, ident)
+	if err != nil {
+		return err
+	}
+	unlock := e.lockNode(node.UUID)
+	defer unlock()
+
+	node, err = e.store.GetNode(ctx, node.UUID)
+	if err != nil {
+		return err
+	}
+	node.BootMode = mode
+	now := time.Now().UTC()
+	node.UpdatedAt = &now
+	return e.store.UpdateNode(ctx, node)
+}
+
+// SetSecureBoot updates a node's secure_boot flag (PUT /v1/nodes/{id}/states/secure_boot, microversion 1.76).
+func (e *Engine) SetSecureBoot(ctx context.Context, ident string, enabled bool) error {
+	node, err := e.store.GetNode(ctx, ident)
+	if err != nil {
+		return err
+	}
+	unlock := e.lockNode(node.UUID)
+	defer unlock()
+
+	node, err = e.store.GetNode(ctx, node.UUID)
+	if err != nil {
+		return err
+	}
+	node.SecureBoot = &enabled
+	now := time.Now().UTC()
+	node.UpdatedAt = &now
+	return e.store.UpdateNode(ctx, node)
 }
 
 // SetTargetRAIDConfig saves desired RAID layout (PUT /v1/nodes/{id}/states/raid).
