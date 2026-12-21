@@ -8,12 +8,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ferric-metal/ferric/internal/api/ironic"
-	"github.com/ferric-metal/ferric/internal/bmc/mock"
-	"github.com/ferric-metal/ferric/internal/domain"
-	"github.com/ferric-metal/ferric/internal/engine"
-	"github.com/ferric-metal/ferric/internal/store/memory"
-	"github.com/ferric-metal/ferric/internal/telemetry"
+	"github.com/oliver-frommel/marto/internal/api/ironic"
+	"github.com/oliver-frommel/marto/internal/bmc/mock"
+	"github.com/oliver-frommel/marto/internal/domain"
+	"github.com/oliver-frommel/marto/internal/engine"
+	"github.com/oliver-frommel/marto/internal/store/memory"
+	"github.com/oliver-frommel/marto/internal/telemetry"
 )
 
 func newTestStack(cfg ironic.Config) (*ironic.Server, *engine.Engine) {
@@ -32,7 +32,7 @@ func doRequest(h http.Handler, method, path, body string, headers map[string]str
 	} else {
 		buf = &bytes.Buffer{}
 	}
-	req := httptest.NewRequest(method, "http://ferric.local"+path, buf)
+	req := httptest.NewRequest(method, "http://marto.local"+path, buf)
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -107,11 +107,11 @@ func TestBasicAuthAndMetrics(t *testing.T) {
 	}
 	// /metrics and /healthz bypass basic auth
 	mRec := doRequest(srv, http.MethodGet, "/metrics", "", nil)
-	if mRec.Code != http.StatusOK || !strings.Contains(mRec.Body.String(), "ferric_http_requests_total") {
+	if mRec.Code != http.StatusOK || !strings.Contains(mRec.Body.String(), "marto_http_requests_total") {
 		t.Fatalf("unexpected /metrics response: code=%d body=%s", mRec.Code, mRec.Body.String())
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "http://ferric.local/v1/nodes", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://marto.local/v1/nodes", nil)
 	req.SetBasicAuth("metal3", "secret")
 	rec2 := httptest.NewRecorder()
 	srv.ServeHTTP(rec2, req)

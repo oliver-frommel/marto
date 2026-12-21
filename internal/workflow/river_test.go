@@ -11,13 +11,13 @@ import (
 
 	"github.com/riverqueue/river"
 
-	"github.com/ferric-metal/ferric/internal/agent/ipa"
-	"github.com/ferric-metal/ferric/internal/bmc/mock"
-	"github.com/ferric-metal/ferric/internal/domain"
-	"github.com/ferric-metal/ferric/internal/engine"
-	"github.com/ferric-metal/ferric/internal/store/sqlite"
-	"github.com/ferric-metal/ferric/internal/telemetry"
-	"github.com/ferric-metal/ferric/internal/workflow"
+	"github.com/oliver-frommel/marto/internal/agent/ipa"
+	"github.com/oliver-frommel/marto/internal/bmc/mock"
+	"github.com/oliver-frommel/marto/internal/domain"
+	"github.com/oliver-frommel/marto/internal/engine"
+	"github.com/oliver-frommel/marto/internal/store/sqlite"
+	"github.com/oliver-frommel/marto/internal/telemetry"
+	"github.com/oliver-frommel/marto/internal/workflow"
 )
 
 func waitJobCompleted(t *testing.T, ch <-chan *river.Event) {
@@ -52,7 +52,7 @@ func (fakeIPATransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func TestRiverSQLiteProvisioningAndIPAWorflows(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "river-ferric.db")
+	dbPath := filepath.Join(t.TempDir(), "river-marto.db")
 
 	st, err := sqlite.Open(dbPath)
 	if err != nil {

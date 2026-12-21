@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ferric-metal/ferric/internal/store"
+	"github.com/oliver-frommel/marto/internal/store"
 )
 
 // Manager implements Service: streaming HTTP image cache, pure-Go ISO9660
@@ -47,7 +47,7 @@ type Config struct {
 
 func NewManager(cfg Config) (*Manager, error) {
 	if cfg.RootDir == "" {
-		cfg.RootDir = filepath.Join(os.TempDir(), "ferric-media")
+		cfg.RootDir = filepath.Join(os.TempDir(), "marto-media")
 	}
 	for _, sub := range []string{"images", "nodes"} {
 		if err := os.MkdirAll(filepath.Join(cfg.RootDir, sub), 0o755); err != nil {

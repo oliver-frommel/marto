@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ferric-metal/ferric/internal/bmc"
-	"github.com/ferric-metal/ferric/internal/domain"
+	"github.com/oliver-frommel/marto/internal/bmc"
+	"github.com/oliver-frommel/marto/internal/domain"
 )
 
 type hostState struct {

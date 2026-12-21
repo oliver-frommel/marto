@@ -67,5 +67,5 @@ Gophercloud parses Ironic errors expecting `error_message` to be a **JSON-encode
 - **Lifecycle Controller Jobs:** `/redfish/v1/Managers/iDRAC.Embedded.1/Jobs` must be created, rebooted, and polled for BIOS settings, PERC RAID, and DUP firmware updates. Stale pending jobs must be cleared before scheduling new ones.
 - **Virtual Media:** `/redfish/v1/Managers/iDRAC.Embedded.1/VirtualMedia/CD` (and `RemovableDisk` for secondary `DataImage`).
 - **BIOS Registry:** `/redfish/v1/Systems/System.Embedded.1/Bios` + Registry for `FirmwareSchema` metadata; patch `/Bios/Settings` with `@Redfish.SettingsApplyTime: OnReset`.
-- **Firmware Updates:** `/redfish/v1/UpdateService/FirmwareInventory` + `SimpleUpdate` staging `.EXE` DUPs via `ferric` HTTPS media server.
+- **Firmware Updates:** `/redfish/v1/UpdateService/FirmwareInventory` + `SimpleUpdate` staging `.EXE` DUPs via `marto` HTTPS media server.
 - **Hardware Health:** `/redfish/v1/Systems/System.Embedded.1` `Status.HealthRollup` -> node `health`.

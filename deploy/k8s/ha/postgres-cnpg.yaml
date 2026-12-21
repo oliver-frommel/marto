@@ -1,7 +1,7 @@
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
-  name: ferric-pg
+  name: marto-pg
   namespace: baremetal-operator-system
 spec:
   instances: 3
@@ -9,7 +9,7 @@ spec:
     size: 50Gi
   bootstrap:
     initdb:
-      database: ferric
-      owner: ferric
+      database: marto
+      owner: marto
   monitoring:
     enablePodMonitor: true

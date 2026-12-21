@@ -199,9 +199,9 @@ func BuildISO9660(volumeID string, files []ISOFile) ([]byte, error) {
 	copy(pvd[156:190], rootRec)
 
 	writePaddedASCII(pvd[190:318], "")
-	writePaddedASCII(pvd[318:446], "FERRIC")
-	writePaddedASCII(pvd[446:574], "FERRIC")
-	writePaddedASCII(pvd[574:702], "FERRIC")
+	writePaddedASCII(pvd[318:446], "MARTO")
+	writePaddedASCII(pvd[446:574], "MARTO")
+	writePaddedASCII(pvd[574:702], "MARTO")
 	writeDecDateTime(pvd[813:830], now)
 	writeDecDateTime(pvd[830:847], now)
 	pvd[881] = 0x01 // File Structure Version

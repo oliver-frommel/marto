@@ -11,14 +11,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ferric-metal/ferric/internal/agent/ipa"
-	"github.com/ferric-metal/ferric/internal/api/ironic"
-	"github.com/ferric-metal/ferric/internal/bmc/mock"
-	"github.com/ferric-metal/ferric/internal/domain"
-	"github.com/ferric-metal/ferric/internal/engine"
-	"github.com/ferric-metal/ferric/internal/media"
-	"github.com/ferric-metal/ferric/internal/store/memory"
-	"github.com/ferric-metal/ferric/internal/telemetry"
+	"github.com/oliver-frommel/marto/internal/agent/ipa"
+	"github.com/oliver-frommel/marto/internal/api/ironic"
+	"github.com/oliver-frommel/marto/internal/bmc/mock"
+	"github.com/oliver-frommel/marto/internal/domain"
+	"github.com/oliver-frommel/marto/internal/engine"
+	"github.com/oliver-frommel/marto/internal/media"
+	"github.com/oliver-frommel/marto/internal/store/memory"
+	"github.com/oliver-frommel/marto/internal/telemetry"
 )
 
 // fakeIPARamdisk simulates an in-band Ironic Python Agent listening on :9999/v1/commands.
@@ -77,7 +77,7 @@ func TestIPAInspectionCleaningAndDiskImageDeployEndToEnd(t *testing.T) {
 	fakeIPA := newFakeIPA()
 	mediaMgr, err := media.NewManager(media.Config{
 		RootDir:    t.TempDir(),
-		BaseURL:    "https://ferric.local/media",
+		BaseURL:    "https://marto.local/media",
 		HTTPClient: &http.Client{Transport: staticImgTransport{payload: []byte("UBUNTU-RAW-DISK-IMAGE")}},
 	})
 	if err != nil {
@@ -89,7 +89,7 @@ func TestIPAInspectionCleaningAndDiskImageDeployEndToEnd(t *testing.T) {
 	eng.SetAgentClient(
 		ipa.NewClient(ipa.WithTransport(fakeIPA), ipa.WithPollInterval(5*time.Millisecond)),
 		engine.AgentConfig{
-			APIURL:           "https://ferric.local",
+			APIURL:           "https://marto.local",
 			DefaultIPAISO:    "https://images.local/ironic-python-agent.iso",
 			FastTrack:        true,
 			HeartbeatTimeout: 60 * time.Second,
@@ -103,7 +103,7 @@ func TestIPAInspectionCleaningAndDiskImageDeployEndToEnd(t *testing.T) {
 		BasicAuthPass: "secret",
 	})
 	bmoAuth := func(method, path, body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, "http://ferric.local"+path, bytes.NewBufferString(body))
+		req := httptest.NewRequest(method, "http://marto.local"+path, bytes.NewBufferString(body))
 		if body != "" {
 			req.Header.Set("Content-Type", "application/json")
 		}

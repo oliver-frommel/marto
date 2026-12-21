@@ -7,7 +7,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/ferric-metal/ferric/internal/idracsim"
+	"github.com/oliver-frommel/marto/internal/idracsim"
 )
 
 func main() {

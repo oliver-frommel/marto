@@ -1,4 +1,4 @@
-module github.com/ferric-metal/ferric
+module github.com/oliver-frommel/marto
 
 go 1.26.0
 

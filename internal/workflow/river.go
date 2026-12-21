@@ -14,9 +14,9 @@ import (
 	"github.com/riverqueue/river/riverdriver/riversqlite"
 	"github.com/riverqueue/river/rivermigrate"
 
-	"github.com/ferric-metal/ferric/internal/domain"
-	"github.com/ferric-metal/ferric/internal/engine"
-	"github.com/ferric-metal/ferric/internal/store"
+	"github.com/oliver-frommel/marto/internal/domain"
+	"github.com/oliver-frommel/marto/internal/engine"
+	"github.com/oliver-frommel/marto/internal/store"
 )
 
 // ProvisionNodeArgs is the persisted River job payload for a node FSM transition.
@@ -27,7 +27,7 @@ type ProvisionNodeArgs struct {
 	TargetState domain.ProvisionState `json:"target_state"`
 }
 
-func (ProvisionNodeArgs) Kind() string { return "ferric.provision_node" }
+func (ProvisionNodeArgs) Kind() string { return "marto.provision_node" }
 
 func (ProvisionNodeArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{
@@ -45,7 +45,7 @@ type AgentWorkflowArgs struct {
 	ExpectedState domain.ProvisionState `json:"expected_state"`
 }
 
-func (AgentWorkflowArgs) Kind() string { return "ferric.agent_workflow" }
+func (AgentWorkflowArgs) Kind() string { return "marto.agent_workflow" }
 
 func (AgentWorkflowArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{
@@ -61,7 +61,7 @@ func (AgentWorkflowArgs) InsertOpts() river.InsertOpts {
 // and running heartbeat timeout watchdogs.
 type PowerSyncArgs struct{}
 
-func (PowerSyncArgs) Kind() string { return "ferric.power_sync" }
+func (PowerSyncArgs) Kind() string { return "marto.power_sync" }
 
 type provisionNodeWorker struct {
 	river.WorkerDefaults[ProvisionNodeArgs]

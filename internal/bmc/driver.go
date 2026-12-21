@@ -3,7 +3,7 @@ package bmc
 import (
 	"context"
 
-	"github.com/ferric-metal/ferric/internal/domain"
+	"github.com/oliver-frommel/marto/internal/domain"
 )
 
 // Endpoint holds connection parameters parsed from node.driver_info.

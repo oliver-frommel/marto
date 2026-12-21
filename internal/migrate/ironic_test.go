@@ -8,14 +8,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ferric-metal/ferric/internal/api/ironic"
-	"github.com/ferric-metal/ferric/internal/bmc/mock"
-	"github.com/ferric-metal/ferric/internal/domain"
-	"github.com/ferric-metal/ferric/internal/engine"
-	"github.com/ferric-metal/ferric/internal/migrate"
-	"github.com/ferric-metal/ferric/internal/store/memory"
-	"github.com/ferric-metal/ferric/internal/store/sqlite"
-	"github.com/ferric-metal/ferric/internal/telemetry"
+	"github.com/oliver-frommel/marto/internal/api/ironic"
+	"github.com/oliver-frommel/marto/internal/bmc/mock"
+	"github.com/oliver-frommel/marto/internal/domain"
+	"github.com/oliver-frommel/marto/internal/engine"
+	"github.com/oliver-frommel/marto/internal/migrate"
+	"github.com/oliver-frommel/marto/internal/store/memory"
+	"github.com/oliver-frommel/marto/internal/store/sqlite"
+	"github.com/oliver-frommel/marto/internal/telemetry"
 )
 
 type handlerTransport struct{ h http.Handler }
@@ -66,7 +66,7 @@ func TestImportFromIronicAndCopyStore(t *testing.T) {
 		BasicAuthPass: "secret",
 	})
 
-	// 1. Import from Ironic HTTP API into a fresh SQLite ferric store
+	// 1. Import from Ironic HTTP API into a fresh SQLite marto store
 	sqlitePath := filepath.Join(t.TempDir(), "imported.db")
 	dstSQLite, err := sqlite.Open(sqlitePath)
 	if err != nil {

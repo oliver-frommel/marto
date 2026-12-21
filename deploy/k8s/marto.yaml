@@ -16,13 +16,13 @@ stringData:
 apiVersion: v1
 kind: Service
 metadata:
-  name: ferric
+  name: marto
   namespace: baremetal-operator-system
   labels:
-    app.kubernetes.io/name: ferric
+    app.kubernetes.io/name: marto
 spec:
   selector:
-    app.kubernetes.io/name: ferric
+    app.kubernetes.io/name: marto
   ports:
     - name: api
       port: 6385
@@ -31,48 +31,48 @@ spec:
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: ferric
+  name: marto
   namespace: baremetal-operator-system
   labels:
-    app.kubernetes.io/name: ferric
+    app.kubernetes.io/name: marto
 spec:
-  serviceName: ferric
+  serviceName: marto
   replicas: 1
   selector:
     matchLabels:
-      app.kubernetes.io/name: ferric
+      app.kubernetes.io/name: marto
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: ferric
+        app.kubernetes.io/name: marto
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "6385"
         prometheus.io/path: "/metrics"
     spec:
       containers:
-        - name: ferric
-          image: ghcr.io/ferric-metal/ferric:latest
+        - name: marto
+          image: ghcr.io/oliver-frommel/marto:latest
           imagePullPolicy: IfNotPresent
           args:
             - --listen=:6385
-            - --db=/data/ferric.db
+            - --db=/data/marto.db
             - --media-dir=/data/media
             - --bmc-driver=redfish
             - --fast-track=true
           env:
-            - name: FERRIC_API_URL
-              value: "http://ferric.baremetal-operator-system.svc.cluster.local:6385"
-            - name: FERRIC_MEDIA_BASE_URL
-              value: "http://ferric.baremetal-operator-system.svc.cluster.local:6385/media"
-            - name: FERRIC_IPA_ISO
+            - name: MARTO_API_URL
+              value: "http://marto.baremetal-operator-system.svc.cluster.local:6385"
+            - name: MARTO_MEDIA_BASE_URL
+              value: "http://marto.baremetal-operator-system.svc.cluster.local:6385/media"
+            - name: MARTO_IPA_ISO
               value: "https://tarballs.opendev.org/openstack/ironic-python-agent/dib/ipa-centos9-master.iso"
-            - name: FERRIC_BASIC_AUTH_USER
+            - name: MARTO_BASIC_AUTH_USER
               valueFrom:
                 secretKeyRef:
                   name: ironic-credentials
                   key: username
-            - name: FERRIC_BASIC_AUTH_PASS
+            - name: MARTO_BASIC_AUTH_PASS
               valueFrom:
                 secretKeyRef:
                   name: ironic-credentials

@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ferric-metal/ferric/internal/domain"
+	"github.com/oliver-frommel/marto/internal/domain"
 )
 
 const (

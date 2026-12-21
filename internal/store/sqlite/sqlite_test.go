@@ -7,14 +7,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ferric-metal/ferric/internal/domain"
-	"github.com/ferric-metal/ferric/internal/store"
-	"github.com/ferric-metal/ferric/internal/store/sqlite"
+	"github.com/oliver-frommel/marto/internal/domain"
+	"github.com/oliver-frommel/marto/internal/store"
+	"github.com/oliver-frommel/marto/internal/store/sqlite"
 )
 
 func TestSQLiteWALPersistenceAndCascade(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "ferric.db")
+	dbPath := filepath.Join(t.TempDir(), "marto.db")
 
 	st, err := sqlite.Open(dbPath)
 	if err != nil {

@@ -8,12 +8,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ferric-metal/ferric/internal/agent"
-	"github.com/ferric-metal/ferric/internal/bmc"
-	"github.com/ferric-metal/ferric/internal/domain"
-	"github.com/ferric-metal/ferric/internal/media"
-	"github.com/ferric-metal/ferric/internal/store"
-	"github.com/ferric-metal/ferric/internal/telemetry"
+	"github.com/oliver-frommel/marto/internal/agent"
+	"github.com/oliver-frommel/marto/internal/bmc"
+	"github.com/oliver-frommel/marto/internal/domain"
+	"github.com/oliver-frommel/marto/internal/media"
+	"github.com/oliver-frommel/marto/internal/store"
+	"github.com/oliver-frommel/marto/internal/telemetry"
 )
 
 // ProvisionRequest captures the payload of PUT /v1/nodes/{id}/states/provision.

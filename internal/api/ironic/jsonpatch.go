@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/ferric-metal/ferric/internal/domain"
+	"github.com/oliver-frommel/marto/internal/domain"
 )
 
 // PatchOp represents a single RFC 6902 JSON Patch operation sent by BMO/Gophercloud.

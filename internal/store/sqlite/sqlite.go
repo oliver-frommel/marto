@@ -10,8 +10,8 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/ferric-metal/ferric/internal/domain"
-	"github.com/ferric-metal/ferric/internal/store"
+	"github.com/oliver-frommel/marto/internal/domain"
+	"github.com/oliver-frommel/marto/internal/store"
 )
 
 const schemaV1 = `
@@ -77,7 +77,7 @@ type Store struct {
 	db *sql.DB
 }
 
-// Open opens (or creates) a SQLite database at dsn (e.g., "ferric.db" or ":memory:")
+// Open opens (or creates) a SQLite database at dsn (e.g., "marto.db" or ":memory:")
 // and applies pragmas and schema migrations.
 func Open(dsn string) (*Store, error) {
 	db, err := sql.Open("sqlite", dsn)

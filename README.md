@@ -1,4 +1,4 @@
-# ferric
+# marto
 
 A single-binary Go drop-in replacement for OpenStack Ironic tailored for [Metal3](https://metal3.io/).
 
@@ -15,13 +15,13 @@ A single-binary Go drop-in replacement for OpenStack Ironic tailored for [Metal3
 ```bash
 make all
 # Single-node SQLite + River durable workflows:
-./bin/ferric --listen :6385 --db sqlite://ferric.db
+./bin/marto --listen :6385 --db sqlite://marto.db
 # Multi-replica HA PostgreSQL + River durable workflows:
-./bin/ferric --listen :6385 --db postgres://ferric:secret@pg-rw:5432/ferric --max-concurrent-deploys 50
+./bin/marto --listen :6385 --db postgres://marto:secret@pg-rw:5432/marto --max-concurrent-deploys 50
 # Zero-reboot import from live OpenStack Ironic:
-./bin/ferric migrate-from-ironic --ironic-url https://ironic:6385 --db postgres://...
+./bin/marto migrate-from-ironic --ironic-url https://ironic:6385 --db postgres://...
 # Upgrade SQLite -> PostgreSQL HA:
-./bin/ferric db-migrate --from sqlite://ferric.db --to postgres://...
+./bin/marto db-migrate --from sqlite://marto.db --to postgres://...
 ```
 
 Key endpoints:
@@ -32,7 +32,7 @@ Key endpoints:
 
 ## Architecture
 
-- `cmd/ferric` — Single binary entrypoint (`--listen`, `--db`, `--basic-auth-user/pass`, `--power-sync-interval`), structured JSON logging (`slog`), graceful shutdown.
+- `cmd/marto` — Single binary entrypoint (`--listen`, `--db`, `--basic-auth-user/pass`, `--power-sync-interval`), structured JSON logging (`slog`), graceful shutdown.
 - `internal/domain` — Bare-metal domain models and Ironic provision state machine (`fsm.go`).
 - `internal/engine` — Core node FSM orchestrator, per-node locking, swappable `Dispatcher` seam, sharded concurrent power/health sync, and BIOS/Firmware/RAID step orchestration.
 - `internal/workflow` — Swappable River durable workflow engine (`riversqlite` for SQLite, `riverdatabasesql` for PostgreSQL HA) with automatic schema migrations, per-node uniqueness, and job cancellation.
@@ -42,5 +42,5 @@ Key endpoints:
 - `internal/agent` — Ramdisk agent client interface decoupling IPA from a future native Go agent.
 - `internal/media` — Virtual media HTTPS serving, image cache, ISO9660 configdrive, and dynamic IPA boot ISO interfaces.
 - `internal/telemetry` — Zero-dependency Prometheus `/metrics` collector.
-- `test/contract` — Wire-compatibility contract tests running real upstream `gophercloud/v2` clients against `ferric` + SQLite WAL.
+- `test/contract` — Wire-compatibility contract tests running real upstream `gophercloud/v2` clients against `marto` + SQLite WAL.
 - `docs/bmo-api-contract.md` — Audited BMO / Gophercloud wire-contract reference.

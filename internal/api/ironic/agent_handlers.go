@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/ferric-metal/ferric/internal/agent"
-	"github.com/ferric-metal/ferric/internal/domain"
-	"github.com/ferric-metal/ferric/internal/engine"
+	"github.com/oliver-frommel/marto/internal/agent"
+	"github.com/oliver-frommel/marto/internal/domain"
+	"github.com/oliver-frommel/marto/internal/engine"
 )
 
 // handleLookup handles GET /v1/lookup?addresses=...&node_uuid=... and POST /v1/lookup

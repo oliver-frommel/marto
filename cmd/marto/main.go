@@ -13,20 +13,20 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ferric-metal/ferric/internal/agent/ipa"
-	"github.com/ferric-metal/ferric/internal/api/ironic"
-	"github.com/ferric-metal/ferric/internal/bmc"
-	"github.com/ferric-metal/ferric/internal/bmc/mock"
-	"github.com/ferric-metal/ferric/internal/bmc/redfish"
-	"github.com/ferric-metal/ferric/internal/engine"
-	"github.com/ferric-metal/ferric/internal/media"
-	"github.com/ferric-metal/ferric/internal/migrate"
-	"github.com/ferric-metal/ferric/internal/store"
-	"github.com/ferric-metal/ferric/internal/store/memory"
-	"github.com/ferric-metal/ferric/internal/store/postgres"
-	"github.com/ferric-metal/ferric/internal/store/sqlite"
-	"github.com/ferric-metal/ferric/internal/telemetry"
-	"github.com/ferric-metal/ferric/internal/workflow"
+	"github.com/oliver-frommel/marto/internal/agent/ipa"
+	"github.com/oliver-frommel/marto/internal/api/ironic"
+	"github.com/oliver-frommel/marto/internal/bmc"
+	"github.com/oliver-frommel/marto/internal/bmc/mock"
+	"github.com/oliver-frommel/marto/internal/bmc/redfish"
+	"github.com/oliver-frommel/marto/internal/engine"
+	"github.com/oliver-frommel/marto/internal/media"
+	"github.com/oliver-frommel/marto/internal/migrate"
+	"github.com/oliver-frommel/marto/internal/store"
+	"github.com/oliver-frommel/marto/internal/store/memory"
+	"github.com/oliver-frommel/marto/internal/store/postgres"
+	"github.com/oliver-frommel/marto/internal/store/sqlite"
+	"github.com/oliver-frommel/marto/internal/telemetry"
+	"github.com/oliver-frommel/marto/internal/workflow"
 )
 
 func main() {
@@ -45,20 +45,20 @@ func main() {
 
 func runServer() {
 	var (
-		listenAddr           = flag.String("listen", envOrDefault("FERRIC_LISTEN", ":6385"), "HTTP(S) listen address")
-		apiURL               = flag.String("api-url", envOrDefault("FERRIC_API_URL", "http://localhost:6385"), "Externally reachable ferric API URL for IPA callbacks")
-		dbDSN                = flag.String("db", envOrDefault("FERRIC_DB", "ferric.db"), "Database DSN: 'sqlite:///path' / file path, 'postgres://...', or 'memory'")
-		bmcDriver            = flag.String("bmc-driver", envOrDefault("FERRIC_BMC_DRIVER", "redfish"), "BMC driver: 'redfish' (default, includes Dell iDRAC) or 'mock'")
-		mediaDir             = flag.String("media-dir", envOrDefault("FERRIC_MEDIA_DIR", "./data/media"), "Directory for cached large OS/IPA images")
-		mediaBaseURL         = flag.String("media-base-url", envOrDefault("FERRIC_MEDIA_BASE_URL", "http://localhost:6385/media"), "Externally reachable base URL for BMC virtual media mounts")
-		ipaISO               = flag.String("ipa-iso", os.Getenv("FERRIC_IPA_ISO"), "Default upstream IPA boot ISO URL for inspection/cleaning/deploy")
-		fastTrack            = flag.Bool("fast-track", envOrDefault("FERRIC_FAST_TRACK", "true") == "true", "Reuse live heartbeating IPA ramdisk across inspection/cleaning/deploy")
+		listenAddr           = flag.String("listen", envOrDefault("MARTO_LISTEN", ":6385"), "HTTP(S) listen address")
+		apiURL               = flag.String("api-url", envOrDefault("MARTO_API_URL", "http://localhost:6385"), "Externally reachable marto API URL for IPA callbacks")
+		dbDSN                = flag.String("db", envOrDefault("MARTO_DB", "marto.db"), "Database DSN: 'sqlite:///path' / file path, 'postgres://...', or 'memory'")
+		bmcDriver            = flag.String("bmc-driver", envOrDefault("MARTO_BMC_DRIVER", "redfish"), "BMC driver: 'redfish' (default, includes Dell iDRAC) or 'mock'")
+		mediaDir             = flag.String("media-dir", envOrDefault("MARTO_MEDIA_DIR", "./data/media"), "Directory for cached large OS/IPA images")
+		mediaBaseURL         = flag.String("media-base-url", envOrDefault("MARTO_MEDIA_BASE_URL", "http://localhost:6385/media"), "Externally reachable base URL for BMC virtual media mounts")
+		ipaISO               = flag.String("ipa-iso", os.Getenv("MARTO_IPA_ISO"), "Default upstream IPA boot ISO URL for inspection/cleaning/deploy")
+		fastTrack            = flag.Bool("fast-track", envOrDefault("MARTO_FAST_TRACK", "true") == "true", "Reuse live heartbeating IPA ramdisk across inspection/cleaning/deploy")
 		heartbeatTimeout     = flag.Duration("heartbeat-timeout", 60*time.Second, "IPA agent heartbeat timeout")
 		maxConcurrentDeploys = flag.Int("max-concurrent-deploys", 50, "Max concurrent OS/ISO deployments per replica (0 = unlimited)")
-		tlsCert              = flag.String("tls-cert", os.Getenv("FERRIC_TLS_CERT"), "Optional TLS certificate PEM path")
-		tlsKey               = flag.String("tls-key", os.Getenv("FERRIC_TLS_KEY"), "Optional TLS private key PEM path")
-		authUser             = flag.String("basic-auth-user", os.Getenv("FERRIC_BASIC_AUTH_USER"), "Optional HTTP Basic Auth username")
-		authPass             = flag.String("basic-auth-pass", os.Getenv("FERRIC_BASIC_AUTH_PASS"), "Optional HTTP Basic Auth password")
+		tlsCert              = flag.String("tls-cert", os.Getenv("MARTO_TLS_CERT"), "Optional TLS certificate PEM path")
+		tlsKey               = flag.String("tls-key", os.Getenv("MARTO_TLS_KEY"), "Optional TLS private key PEM path")
+		authUser             = flag.String("basic-auth-user", os.Getenv("MARTO_BASIC_AUTH_USER"), "Optional HTTP Basic Auth username")
+		authPass             = flag.String("basic-auth-pass", os.Getenv("MARTO_BASIC_AUTH_PASS"), "Optional HTTP Basic Auth password")
 		syncInterval         = flag.Duration("power-sync-interval", 60*time.Second, "Periodic BMC power & health sync interval (0 disables)")
 	)
 	flag.Parse()
@@ -145,7 +145,7 @@ func runServer() {
 	}
 
 	go func() {
-		logger.Info("starting ferric Ironic-compatible API server",
+		logger.Info("starting marto Ironic-compatible API server",
 			"listen", *listenAddr,
 			"bmc_driver", *bmcDriver,
 			"media_base_url", *mediaBaseURL,
@@ -166,7 +166,7 @@ func runServer() {
 	}()
 
 	<-ctx.Done()
-	logger.Info("shutting down ferric")
+	logger.Info("shutting down marto")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
@@ -188,7 +188,7 @@ func runMigrateFromIronic(args []string) {
 	microversion := fs.String("ironic-microversion", "1.89", "Ironic API microversion")
 	insecure := fs.Bool("insecure", false, "Skip TLS verification when connecting to source Ironic")
 	dryRun := fs.Bool("dry-run", false, "Read from source Ironic without writing to destination DB")
-	dbDSN := fs.String("db", envOrDefault("FERRIC_DB", "ferric.db"), "Destination ferric DB DSN (sqlite://... or postgres://...)")
+	dbDSN := fs.String("db", envOrDefault("MARTO_DB", "marto.db"), "Destination marto DB DSN (sqlite://... or postgres://...)")
 	_ = fs.Parse(args)
 
 	ctx := context.Background()
@@ -217,8 +217,8 @@ func runMigrateFromIronic(args []string) {
 
 func runDBMigrate(args []string) {
 	fs := flag.NewFlagSet("db-migrate", flag.ExitOnError)
-	fromDSN := fs.String("from", "", "Source ferric DB DSN (e.g. sqlite:///data/ferric.db)")
-	toDSN := fs.String("to", "", "Destination ferric DB DSN (e.g. postgres://...)")
+	fromDSN := fs.String("from", "", "Source marto DB DSN (e.g. sqlite:///data/marto.db)")
+	toDSN := fs.String("to", "", "Destination marto DB DSN (e.g. postgres://...)")
 	_ = fs.Parse(args)
 
 	if *fromDSN == "" || *toDSN == "" {

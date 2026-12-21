@@ -1,5 +1,5 @@
-BINARY := bin/ferric
-PKG := ./cmd/ferric
+BINARY := bin/marto
+PKG := ./cmd/marto
 UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
 GO_LDFLAGS ?= -linkmode=external

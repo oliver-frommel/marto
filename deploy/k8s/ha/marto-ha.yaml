@@ -1,13 +1,13 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: ferric
+  name: marto
   namespace: baremetal-operator-system
   labels:
-    app.kubernetes.io/name: ferric
+    app.kubernetes.io/name: marto
 spec:
   selector:
-    app.kubernetes.io/name: ferric
+    app.kubernetes.io/name: marto
   ports:
     - name: api
       port: 6385
@@ -16,30 +16,30 @@ spec:
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: ferric
+  name: marto
   namespace: baremetal-operator-system
 spec:
   minAvailable: 2
   selector:
     matchLabels:
-      app.kubernetes.io/name: ferric
+      app.kubernetes.io/name: marto
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: ferric
+  name: marto
   namespace: baremetal-operator-system
   labels:
-    app.kubernetes.io/name: ferric
+    app.kubernetes.io/name: marto
 spec:
   replicas: 3
   selector:
     matchLabels:
-      app.kubernetes.io/name: ferric
+      app.kubernetes.io/name: marto
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: ferric
+        app.kubernetes.io/name: marto
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "6385"
@@ -51,10 +51,10 @@ spec:
           whenUnsatisfiable: ScheduleAnyway
           labelSelector:
             matchLabels:
-              app.kubernetes.io/name: ferric
+              app.kubernetes.io/name: marto
       containers:
-        - name: ferric
-          image: ghcr.io/ferric-metal/ferric:latest
+        - name: marto
+          image: ghcr.io/oliver-frommel/marto:latest
           imagePullPolicy: IfNotPresent
           args:
             - --listen=:6385
@@ -63,23 +63,23 @@ spec:
             - --fast-track=true
             - --max-concurrent-deploys=50
           env:
-            - name: FERRIC_DB
+            - name: MARTO_DB
               valueFrom:
                 secretKeyRef:
-                  name: ferric-pg-app
+                  name: marto-pg-app
                   key: uri
-            - name: FERRIC_API_URL
-              value: "https://ferric.baremetal-operator-system.svc.cluster.local:6385"
-            - name: FERRIC_MEDIA_BASE_URL
-              value: "https://ferric.baremetal-operator-system.svc.cluster.local:6385/media"
-            - name: FERRIC_IPA_ISO
+            - name: MARTO_API_URL
+              value: "https://marto.baremetal-operator-system.svc.cluster.local:6385"
+            - name: MARTO_MEDIA_BASE_URL
+              value: "https://marto.baremetal-operator-system.svc.cluster.local:6385/media"
+            - name: MARTO_IPA_ISO
               value: "https://tarballs.opendev.org/openstack/ironic-python-agent/dib/ipa-centos9-master.iso"
-            - name: FERRIC_BASIC_AUTH_USER
+            - name: MARTO_BASIC_AUTH_USER
               valueFrom:
                 secretKeyRef:
                   name: ironic-credentials
                   key: username
-            - name: FERRIC_BASIC_AUTH_PASS
+            - name: MARTO_BASIC_AUTH_PASS
               valueFrom:
                 secretKeyRef:
                   name: ironic-credentials

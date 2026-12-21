@@ -18,15 +18,15 @@ import (
 	"github.com/gophercloud/gophercloud/v2/openstack/baremetal/v1/ports"
 	"github.com/riverqueue/river"
 
-	"github.com/ferric-metal/ferric/internal/agent/ipa"
-	"github.com/ferric-metal/ferric/internal/api/ironic"
-	"github.com/ferric-metal/ferric/internal/bmc/redfish"
-	"github.com/ferric-metal/ferric/internal/engine"
-	"github.com/ferric-metal/ferric/internal/idracsim"
-	"github.com/ferric-metal/ferric/internal/media"
-	"github.com/ferric-metal/ferric/internal/store/sqlite"
-	"github.com/ferric-metal/ferric/internal/telemetry"
-	"github.com/ferric-metal/ferric/internal/workflow"
+	"github.com/oliver-frommel/marto/internal/agent/ipa"
+	"github.com/oliver-frommel/marto/internal/api/ironic"
+	"github.com/oliver-frommel/marto/internal/bmc/redfish"
+	"github.com/oliver-frommel/marto/internal/engine"
+	"github.com/oliver-frommel/marto/internal/idracsim"
+	"github.com/oliver-frommel/marto/internal/media"
+	"github.com/oliver-frommel/marto/internal/store/sqlite"
+	"github.com/oliver-frommel/marto/internal/telemetry"
+	"github.com/oliver-frommel/marto/internal/workflow"
 )
 
 type handlerRT struct{ h http.Handler }
@@ -116,7 +116,7 @@ func TestFullStackGophercloudRiverIDRACAndIPA(t *testing.T) {
 	// 3. Real DB-backed Media Manager (stateless configdrive.iso + image cache)
 	mediaMgr, err := media.NewManager(media.Config{
 		RootDir:    t.TempDir(),
-		BaseURL:    "http://ferric.local/media",
+		BaseURL:    "http://marto.local/media",
 		HTTPClient: &http.Client{Transport: staticUpstreamImageRT{data: []byte("OS-OR-DUP-PAYLOAD")}},
 		BlobStore:  st,
 	})
@@ -134,7 +134,7 @@ func TestFullStackGophercloudRiverIDRACAndIPA(t *testing.T) {
 	eng.SetAgentClient(
 		ipa.NewClient(ipa.WithTransport(simIPA), ipa.WithPollInterval(5*time.Millisecond)),
 		engine.AgentConfig{
-			APIURL:           "http://ferric.local",
+			APIURL:           "http://marto.local",
 			DefaultIPAISO:    "http://images.local/ipa.iso",
 			FastTrack:        true,
 			HeartbeatTimeout: 60 * time.Second,
@@ -170,7 +170,7 @@ func TestFullStackGophercloudRiverIDRACAndIPA(t *testing.T) {
 		ProviderClient: &gophercloud.ProviderClient{
 			HTTPClient: http.Client{Transport: handlerRT{h: srv}},
 		},
-		Endpoint: "http://ferric.local/v1/",
+		Endpoint: "http://marto.local/v1/",
 		Type:     "baremetal",
 	}
 	client.Microversion = "1.89"
@@ -217,7 +217,7 @@ func TestFullStackGophercloudRiverIDRACAndIPA(t *testing.T) {
 	waitRiverJob(t, jobDone)
 
 	// IPA calls /v1/lookup and /v1/continue_inspection
-	lookupReq := httptest.NewRequest(http.MethodGet, "http://ferric.local/v1/lookup?addresses=aa:bb:cc:dd:ee:10", nil)
+	lookupReq := httptest.NewRequest(http.MethodGet, "http://marto.local/v1/lookup?addresses=aa:bb:cc:dd:ee:10", nil)
 	lookupRec := httptest.NewRecorder()
 	srv.ServeHTTP(lookupRec, lookupReq)
 	if lookupRec.Code != http.StatusOK {
@@ -229,7 +229,7 @@ func TestFullStackGophercloudRiverIDRACAndIPA(t *testing.T) {
 	_ = json.NewDecoder(lookupRec.Body).Decode(&lookupResp)
 	agentToken := lookupResp.Config["agent_token"].(string)
 
-	ciReq := httptest.NewRequest(http.MethodPost, "http://ferric.local/v1/continue_inspection", bytes.NewBufferString(`{
+	ciReq := httptest.NewRequest(http.MethodPost, "http://marto.local/v1/continue_inspection", bytes.NewBufferString(`{
 		"inventory": {
 			"cpu": {"count": 64, "architecture": "x86_64"},
 			"memory": {"physical_mb": 262144},
@@ -304,11 +304,11 @@ func TestFullStackGophercloudRiverIDRACAndIPA(t *testing.T) {
 
 	// Refresh token and send IPA heartbeat to complete cleaning
 	lookupRec2 := httptest.NewRecorder()
-	srv.ServeHTTP(lookupRec2, httptest.NewRequest(http.MethodGet, "http://ferric.local/v1/lookup?node_uuid="+created.UUID, nil))
+	srv.ServeHTTP(lookupRec2, httptest.NewRequest(http.MethodGet, "http://marto.local/v1/lookup?node_uuid="+created.UUID, nil))
 	_ = json.NewDecoder(lookupRec2.Body).Decode(&lookupResp)
 	agentToken = lookupResp.Config["agent_token"].(string)
 
-	hbReq := httptest.NewRequest(http.MethodPost, "http://ferric.local/v1/heartbeat/"+created.UUID,
+	hbReq := httptest.NewRequest(http.MethodPost, "http://marto.local/v1/heartbeat/"+created.UUID,
 		bytes.NewBufferString(`{"callback_url":"http://10.20.0.10:9999","agent_token":"`+agentToken+`"}`))
 	hbRec := httptest.NewRecorder()
 	srv.ServeHTTP(hbRec, hbReq)
@@ -332,7 +332,7 @@ func TestFullStackGophercloudRiverIDRACAndIPA(t *testing.T) {
 	waitRiverJob(t, jobDone)
 
 	// Verify stateless configdrive.iso is served over /media/ with HTTP 206 Range support!
-	cdRangeReq := httptest.NewRequest(http.MethodGet, "http://ferric.local/media/nodes/"+created.UUID+"/configdrive.iso", nil)
+	cdRangeReq := httptest.NewRequest(http.MethodGet, "http://marto.local/media/nodes/"+created.UUID+"/configdrive.iso", nil)
 	cdRangeReq.Header.Set("Range", "bytes=32768-32773")
 	cdRangeRec := httptest.NewRecorder()
 	srv.ServeHTTP(cdRangeRec, cdRangeReq)
@@ -341,7 +341,7 @@ func TestFullStackGophercloudRiverIDRACAndIPA(t *testing.T) {
 	}
 
 	// IPA heartbeat triggers prepare_image -> write_image -> install_bootloader -> active
-	hbReq2 := httptest.NewRequest(http.MethodPost, "http://ferric.local/v1/heartbeat/"+created.UUID,
+	hbReq2 := httptest.NewRequest(http.MethodPost, "http://marto.local/v1/heartbeat/"+created.UUID,
 		bytes.NewBufferString(`{"callback_url":"http://10.20.0.10:9999","agent_token":"`+agentToken+`"}`))
 	hbRec2 := httptest.NewRecorder()
 	srv.ServeHTTP(hbRec2, hbReq2)

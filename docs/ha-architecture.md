@@ -1,6 +1,6 @@
 # HA & Scale Architecture (100–1,000+ Bare-Metal Servers)
 
-This document defines the planned evolution of `ferric` from single-instance SQLite (v1) to a multi-replica, high-availability (HA) control plane designed for **100–1,000+ Dell PowerEdge (iDRAC9/iDRAC10)** servers—incorporating operational lessons from large-scale Metal3/Go bare-metal deployments (including Mistral Compute's *Unironic* architecture).
+This document defines the planned evolution of `marto` from single-instance SQLite (v1) to a multi-replica, high-availability (HA) control plane designed for **100–1,000+ Dell PowerEdge (iDRAC9/iDRAC10)** servers—incorporating operational lessons from large-scale Metal3/Go bare-metal deployments (including Mistral Compute's *Unironic* architecture).
 
 ---
 
@@ -19,9 +19,9 @@ This document defines the planned evolution of `ferric` from single-instance SQL
 ```mermaid
 flowchart TB
     BMO["Metal3 BMO (Active/Standby)"] --> SVC["K8s Service / LoadBalancer (:6385)"]
-    SVC --> S1["ferric replica 1\n(Stateless API + Workers)"]
-    SVC --> S2["ferric replica 2\n(Stateless API + Workers)"]
-    SVC --> S3["ferric replica 3\n(Stateless API + Workers)"]
+    SVC --> S1["marto replica 1\n(Stateless API + Workers)"]
+    SVC --> S2["marto replica 2\n(Stateless API + Workers)"]
+    SVC --> S3["marto replica 3\n(Stateless API + Workers)"]
 
     S1 & S2 & S3 --> PG["PostgreSQL HA (CloudNativePG)\nNodes, Ports, Inventory, ConfigDrives,\nDurable Workflows (River / SKIP LOCKED)"]
     S1 & S2 & S3 --> OBJ["Object Storage (S3 / MinIO / Ceph RGW)\nOS Images, IPA ISOs, Dell DUPs"]
@@ -35,7 +35,7 @@ flowchart TB
    - Implements the existing `store.Store` interface alongside `internal/store/sqlite` (`--db sqlite://...` for dev/edge, `--db postgres://...` for HA).
    - Replaces in-process `Engine.nodeLocks` with Postgres row-level locking (`SELECT ... FOR UPDATE`) and unique workflow keys per `node_uuid`.
 2. **Media SPoF → Stateless Serving + Object Storage:**
-   - **Small per-node artifacts** (`configdrive.iso`, per-node dynamic boot ISO overlays): stored in Postgres `BYTEA` (or S3) so *any* `ferric` replica serves `/media/nodes/<uuid>/configdrive.iso` identically.
+   - **Small per-node artifacts** (`configdrive.iso`, per-node dynamic boot ISO overlays): stored in Postgres `BYTEA` (or S3) so *any* `marto` replica serves `/media/nodes/<uuid>/configdrive.iso` identically.
    - **Large artifacts** (IPA ISO ~500 MB, OS images 2–5 GB, Dell `.EXE` DUPs): served from **S3 / MinIO / Ceph RGW** (direct or presigned HTTPS URLs) or an HTTP caching proxy, with a global concurrency cap (`--max-concurrent-deploys`) to protect rack uplinks.
 
 ---
@@ -44,7 +44,7 @@ flowchart TB
 
 At 100–1,000 servers, worst-case concurrency is ~1,000 active workflows, ~17 IPA heartbeats/sec, and ~17 power-sync polls/sec—well within a single Postgres primary's comfort zone (<5% CPU).
 
-Because [River](https://riverqueue.com/) supports **both SQLite and PostgreSQL** behind swappable drivers, `ferric` can run **one unified set of durable workflow workers** across local dev, edge clusters, and multi-replica HA deployments:
+Because [River](https://riverqueue.com/) supports **both SQLite and PostgreSQL** behind swappable drivers, `marto` can run **one unified set of durable workflow workers** across local dev, edge clusters, and multi-replica HA deployments:
 
 | Deployment Mode | Go DB Driver | River Driver | Transaction Type | Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -89,10 +89,10 @@ Model hardware profiles by Redfish `Manufacturer` + `Model` + iDRAC generation (
 2. **Sharded Power & Health Sync:**
    - Track `next_sync_at` on `nodes`. Each replica runs a bounded worker pool (e.g., 30 workers) claiming due nodes via `WHERE maintenance = FALSE AND next_sync_at <= NOW() FOR UPDATE SKIP LOCKED LIMIT 50`. Across 3 replicas, syncing 1,000 iDRACs takes ~2–3 seconds.
 3. **Avoid SNAT on OOB Traffic:**
-   - Route `ferric` pod traffic directly to the OOB management VLAN (BGP pod CIDR or `hostNetwork: true`) instead of masquerading through a shared NAT gateway.
+   - Route `marto` pod traffic directly to the OOB management VLAN (BGP pod CIDR or `hostNetwork: true`) instead of masquerading through a shared NAT gateway.
 
 ### 4.4 Zero-DHCP Provisioning (Immune to DHCP Storms)
-- Because `ferric` uses **Redfish Virtual Media** (no PXE), provisioning already avoids TFTP/PXE DHCP chains.
+- Because `marto` uses **Redfish Virtual Media** (no PXE), provisioning already avoids TFTP/PXE DHCP chains.
 - Embedding per-node static `network_data.json` (from Metal3 BMH / `PreprovisioningImage`) into the dynamic IPA boot ISO allows IPA to configure networking and call `/v1/lookup` with **zero DHCP dependency**, isolating bare-metal provisioning from Kea/DHCP storms caused by unaddressed BMC or DPU ports.
 
 ---
@@ -103,6 +103,6 @@ Model hardware profiles by Redfish `Manufacturer` + `Model` + iDRAC generation (
 | :--- | :--- | :--- |
 | **1. Pool Redfish Transport & Sessions** | Reuse `http.Transport` + `X-Auth-Token` sessions; add Write → Verify read-back loops and Dell iDRAC `Manager.Reset` recovery. | `internal/bmc/redfish/` |
 | **2. Unified River Workflows (`*sql.Tx`)** | Replace in-process `Engine` goroutines with River workers (`riversqlite` first so existing SQLite dev/CI stays zero-infra), using transactional `InsertTx`. | `internal/engine/`, `internal/workflow/`, `internal/store/` |
-| **3. Swappable Postgres Store** | Add `internal/store/postgres` (`pgx/v5/stdlib` + `riverdatabasesql`, or `riverpgxv5`) behind `store.Store`, selectable via `--db sqlite://...` or `--db postgres://...`, plus sharded `SKIP LOCKED` power sync. | `internal/store/postgres/`, `cmd/ferric/` |
+| **3. Swappable Postgres Store** | Add `internal/store/postgres` (`pgx/v5/stdlib` + `riverdatabasesql`, or `riverpgxv5`) behind `store.Store`, selectable via `--db sqlite://...` or `--db postgres://...`, plus sharded `SKIP LOCKED` power sync. | `internal/store/postgres/`, `cmd/marto/` |
 | **4. Stateless Media & S3 Backend** | Store small per-node `configdrive.iso` blobs in DB/S3; add S3/HTTP-cache image backend and `--max-concurrent-deploys`. | `internal/media/` |
-| **5. Multi-Replica K8s Manifests & Ironic Importer** | Add `Deployment (replicas: 3)` + CloudNativePG `Cluster` manifest + `ferric migrate-from-ironic` importer for zero-reboot cutovers from OpenStack Ironic. | `deploy/k8s/`, `cmd/ferric/` |
+| **5. Multi-Replica K8s Manifests & Ironic Importer** | Add `Deployment (replicas: 3)` + CloudNativePG `Cluster` manifest + `marto migrate-from-ironic` importer for zero-reboot cutovers from OpenStack Ironic. | `deploy/k8s/`, `cmd/marto/` |

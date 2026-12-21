@@ -15,7 +15,7 @@ package idrac
 //     - Merge registry metadata (AttributeType, ReadOnly, AllowableValues, Bounds)
 //       for Metal3 HostFirmwareSettings / FirmwareSchema.
 //  4. Firmware Updates (UpdateService/Actions/UpdateService.SimpleUpdate):
-//     - Stage Dell Update Packages (.EXE DUPs) over ferric's HTTPS media server
+//     - Stage Dell Update Packages (.EXE DUPs) over marto's HTTPS media server
 //       and track LC Job + reboot completion.
 //  5. PERC Hardware RAID:
 //     - Handle OperationApplyTime (OnReset vs Immediate) and controller job queues.

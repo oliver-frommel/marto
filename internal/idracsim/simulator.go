@@ -8,7 +8,7 @@ import (
 	"sync"
 )
 
-// Faults configures optional chaos/lying-BMC behaviors for testing ferric's
+// Faults configures optional chaos/lying-BMC behaviors for testing marto's
 // read-back verification and Dell iDRAC recovery loops.
 type Faults struct {
 	DisableSessions      bool // Return 404 for SessionService/Sessions (forces Basic Auth fallback)

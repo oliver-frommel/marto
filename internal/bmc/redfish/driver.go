@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ferric-metal/ferric/internal/bmc"
-	"github.com/ferric-metal/ferric/internal/bmc/redfish/idrac"
-	"github.com/ferric-metal/ferric/internal/domain"
+	"github.com/oliver-frommel/marto/internal/bmc"
+	"github.com/oliver-frommel/marto/internal/bmc/redfish/idrac"
+	"github.com/oliver-frommel/marto/internal/domain"
 )
 
 // Driver implements bmc.Driver over DMTF Redfish with Tier-1 Dell iDRAC9/iDRAC10 quirks,
@@ -800,7 +800,7 @@ func (d *Driver) ApplyRAIDConfig(ctx context.Context, ep bmc.Endpoint, target ma
 	}
 
 	payload := map[string]any{
-		"Name":     "ferric-vol",
+		"Name":     "marto-vol",
 		"RAIDType": "RAID1",
 	}
 	if disks, ok := target["logical_disks"].([]any); ok && len(disks) > 0 {

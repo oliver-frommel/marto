@@ -69,14 +69,14 @@ func (m *Metrics) Handler() http.HandlerFunc {
 		defer m.mu.RUnlock()
 
 		var b strings.Builder
-		b.WriteString("# HELP ferric_uptime_seconds Process uptime in seconds.\n")
-		b.WriteString("# TYPE ferric_uptime_seconds gauge\n")
-		fmt.Fprintf(&b, "ferric_uptime_seconds %.3f\n", time.Since(m.startTime).Seconds())
+		b.WriteString("# HELP marto_uptime_seconds Process uptime in seconds.\n")
+		b.WriteString("# TYPE marto_uptime_seconds gauge\n")
+		fmt.Fprintf(&b, "marto_uptime_seconds %.3f\n", time.Since(m.startTime).Seconds())
 
-		writeCounter(&b, "ferric_http_requests_total", "Total HTTP API requests.", m.httpRequests)
-		writeCounter(&b, "ferric_provision_transitions_total", "Total node provision state transitions.", m.transitions)
-		writeCounter(&b, "ferric_bmc_calls_total", "Total out-of-band BMC driver calls.", m.bmcCalls)
-		writeCounter(&b, "ferric_bmc_errors_total", "Total failed out-of-band BMC driver calls.", m.bmcErrors)
+		writeCounter(&b, "marto_http_requests_total", "Total HTTP API requests.", m.httpRequests)
+		writeCounter(&b, "marto_provision_transitions_total", "Total node provision state transitions.", m.transitions)
+		writeCounter(&b, "marto_bmc_calls_total", "Total out-of-band BMC driver calls.", m.bmcCalls)
+		writeCounter(&b, "marto_bmc_errors_total", "Total failed out-of-band BMC driver calls.", m.bmcErrors)
 
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		w.WriteHeader(http.StatusOK)

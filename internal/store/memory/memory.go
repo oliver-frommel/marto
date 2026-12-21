@@ -7,8 +7,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/ferric-metal/ferric/internal/domain"
-	"github.com/ferric-metal/ferric/internal/store"
+	"github.com/oliver-frommel/marto/internal/domain"
+	"github.com/oliver-frommel/marto/internal/store"
 )
 
 // Store is a thread-safe in-memory store used for Phase 0 contract testing.
