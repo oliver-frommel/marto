@@ -8,7 +8,7 @@ A single-binary Go drop-in replacement for OpenStack Ironic tailored for [Metal3
 - **Redfish + Virtual Media first:** Pure Layer-3 HTTPS bare-metal provisioning—no IPMI, PXE/iPXE, TFTP, or DHCP/dnsmasq required.
 - **Dell iDRAC Tier-1 support:** First-class Redfish OEM quirks layer for Dell PowerEdge (iDRAC9/iDRAC10), including Lifecycle Controller job queues, BIOS registries, DUP firmware updates, and PERC hardware RAID.
 - **Full Metal3 CRD parity:** Supports `BareMetalHost`, `HardwareData`, `DataImage`, `HostFirmwareSettings`, `HostFirmwareComponents`, RAID, hardware health (`1.109`), servicing, and deploy abort (`1.110`).
-- **Pragmatic ramdisk path:** Reuses upstream Ironic Python Agent (IPA) initially behind `internal/agent.Client`, enabling a clean swap to a native Go ramdisk agent later.
+- **Pragmatic ramdisk path:** Works with both upstream Ironic Python Agent (IPA) **and** our built-in static Go ramdisk agent (`cmd/marto-agent`, ~6 MB static binary inside a ~25 MB initramfs via `deploy/ramdisk/Containerfile.initramfs`).
 
 ## Quick Start
 
@@ -32,7 +32,8 @@ Key endpoints:
 
 ## Architecture
 
-- `cmd/marto` — Single binary entrypoint (`--listen`, `--db`, `--basic-auth-user/pass`, `--power-sync-interval`), structured JSON logging (`slog`), graceful shutdown.
+- `cmd/marto` — Single binary control-plane entrypoint (`--listen`, `--db`, `--basic-auth-user/pass`, `--power-sync-interval`, `--max-concurrent-deploys`, `migrate-from-ironic`, `db-migrate`).
+- `cmd/marto-agent` — Native static Go ramdisk agent replacing IPA (`internal/ramdisk`: `/sys` & `/proc` inventory, root-device hints, disk metadata wipe, streaming gzip/raw image writer, configdrive writer, UEFI/GRUB bootloader).
 - `internal/domain` — Bare-metal domain models and Ironic provision state machine (`fsm.go`).
 - `internal/engine` — Core node FSM orchestrator, per-node locking, swappable `Dispatcher` seam, sharded concurrent power/health sync, and BIOS/Firmware/RAID step orchestration.
 - `internal/workflow` — Swappable River durable workflow engine (`riversqlite` for SQLite, `riverdatabasesql` for PostgreSQL HA) with automatic schema migrations, per-node uniqueness, and job cancellation.

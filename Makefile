@@ -5,13 +5,17 @@ ifeq ($(UNAME_S),Darwin)
 GO_LDFLAGS ?= -linkmode=external
 endif
 
-.PHONY: all build build-sim test test-race vet fmt run clean
+.PHONY: all build build-agent build-sim test test-race vet fmt run clean
 
-all: vet test build build-sim
+all: vet test build build-agent build-sim
 
 build:
 	@mkdir -p bin
 	go build -ldflags="$(GO_LDFLAGS)" -o $(BINARY) $(PKG)
+
+build-agent:
+	@mkdir -p bin
+	go build -ldflags="$(GO_LDFLAGS)" -o bin/marto-agent ./cmd/marto-agent
 
 build-sim:
 	@mkdir -p bin

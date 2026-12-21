@@ -34,6 +34,7 @@ jobs:
           GOOS: linux
         run: |
           go build -trimpath -ldflags="-s -w" -o bin/marto ./cmd/marto
+          go build -trimpath -ldflags="-s -w" -o bin/marto-agent ./cmd/marto-agent
           go build -trimpath -ldflags="-s -w" -o bin/idrac-sim ./cmd/idrac-sim
 
   postgres-integration:
