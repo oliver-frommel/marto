@@ -1,0 +1,15 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: sarcastic-pg
+  namespace: baremetal-operator-system
+spec:
+  instances: 3
+  storage:
+    size: 50Gi
+  bootstrap:
+    initdb:
+      database: sarcastic
+      owner: sarcastic
+  monitoring:
+    enablePodMonitor: true

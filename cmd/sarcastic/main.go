@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/sarcastic-metal/sarcastic/internal/bmc/redfish"
 	"github.com/sarcastic-metal/sarcastic/internal/engine"
 	"github.com/sarcastic-metal/sarcastic/internal/media"
+	"github.com/sarcastic-metal/sarcastic/internal/migrate"
 	"github.com/sarcastic-metal/sarcastic/internal/store"
 	"github.com/sarcastic-metal/sarcastic/internal/store/memory"
 	"github.com/sarcastic-metal/sarcastic/internal/store/postgres"
@@ -28,21 +30,36 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "migrate-from-ironic":
+			runMigrateFromIronic(os.Args[2:])
+			return
+		case "db-migrate":
+			runDBMigrate(os.Args[2:])
+			return
+		}
+	}
+	runServer()
+}
+
+func runServer() {
 	var (
-		listenAddr       = flag.String("listen", envOrDefault("SARCASTIC_LISTEN", ":6385"), "HTTP(S) listen address")
-		apiURL           = flag.String("api-url", envOrDefault("SARCASTIC_API_URL", "http://localhost:6385"), "Externally reachable sarcastic API URL for IPA callbacks")
-		dbDSN            = flag.String("db", envOrDefault("SARCASTIC_DB", "sarcastic.db"), "Database DSN: 'sqlite:///path' / file path, 'postgres://...', or 'memory'")
-		bmcDriver        = flag.String("bmc-driver", envOrDefault("SARCASTIC_BMC_DRIVER", "redfish"), "BMC driver: 'redfish' (default, includes Dell iDRAC) or 'mock'")
-		mediaDir         = flag.String("media-dir", envOrDefault("SARCASTIC_MEDIA_DIR", "./data/media"), "Directory for cached images and per-node virtual media ISOs")
-		mediaBaseURL     = flag.String("media-base-url", envOrDefault("SARCASTIC_MEDIA_BASE_URL", "http://localhost:6385/media"), "Externally reachable base URL for BMC virtual media mounts")
-		ipaISO           = flag.String("ipa-iso", os.Getenv("SARCASTIC_IPA_ISO"), "Default upstream IPA boot ISO URL for inspection/cleaning/deploy")
-		fastTrack        = flag.Bool("fast-track", envOrDefault("SARCASTIC_FAST_TRACK", "true") == "true", "Reuse live heartbeating IPA ramdisk across inspection/cleaning/deploy")
-		heartbeatTimeout = flag.Duration("heartbeat-timeout", 60*time.Second, "IPA agent heartbeat timeout")
-		tlsCert          = flag.String("tls-cert", os.Getenv("SARCASTIC_TLS_CERT"), "Optional TLS certificate PEM path")
-		tlsKey           = flag.String("tls-key", os.Getenv("SARCASTIC_TLS_KEY"), "Optional TLS private key PEM path")
-		authUser         = flag.String("basic-auth-user", os.Getenv("SARCASTIC_BASIC_AUTH_USER"), "Optional HTTP Basic Auth username")
-		authPass         = flag.String("basic-auth-pass", os.Getenv("SARCASTIC_BASIC_AUTH_PASS"), "Optional HTTP Basic Auth password")
-		syncInterval     = flag.Duration("power-sync-interval", 60*time.Second, "Periodic BMC power & health sync interval (0 disables)")
+		listenAddr           = flag.String("listen", envOrDefault("SARCASTIC_LISTEN", ":6385"), "HTTP(S) listen address")
+		apiURL               = flag.String("api-url", envOrDefault("SARCASTIC_API_URL", "http://localhost:6385"), "Externally reachable sarcastic API URL for IPA callbacks")
+		dbDSN                = flag.String("db", envOrDefault("SARCASTIC_DB", "sarcastic.db"), "Database DSN: 'sqlite:///path' / file path, 'postgres://...', or 'memory'")
+		bmcDriver            = flag.String("bmc-driver", envOrDefault("SARCASTIC_BMC_DRIVER", "redfish"), "BMC driver: 'redfish' (default, includes Dell iDRAC) or 'mock'")
+		mediaDir             = flag.String("media-dir", envOrDefault("SARCASTIC_MEDIA_DIR", "./data/media"), "Directory for cached large OS/IPA images")
+		mediaBaseURL         = flag.String("media-base-url", envOrDefault("SARCASTIC_MEDIA_BASE_URL", "http://localhost:6385/media"), "Externally reachable base URL for BMC virtual media mounts")
+		ipaISO               = flag.String("ipa-iso", os.Getenv("SARCASTIC_IPA_ISO"), "Default upstream IPA boot ISO URL for inspection/cleaning/deploy")
+		fastTrack            = flag.Bool("fast-track", envOrDefault("SARCASTIC_FAST_TRACK", "true") == "true", "Reuse live heartbeating IPA ramdisk across inspection/cleaning/deploy")
+		heartbeatTimeout     = flag.Duration("heartbeat-timeout", 60*time.Second, "IPA agent heartbeat timeout")
+		maxConcurrentDeploys = flag.Int("max-concurrent-deploys", 50, "Max concurrent OS/ISO deployments per replica (0 = unlimited)")
+		tlsCert              = flag.String("tls-cert", os.Getenv("SARCASTIC_TLS_CERT"), "Optional TLS certificate PEM path")
+		tlsKey               = flag.String("tls-key", os.Getenv("SARCASTIC_TLS_KEY"), "Optional TLS private key PEM path")
+		authUser             = flag.String("basic-auth-user", os.Getenv("SARCASTIC_BASIC_AUTH_USER"), "Optional HTTP Basic Auth username")
+		authPass             = flag.String("basic-auth-pass", os.Getenv("SARCASTIC_BASIC_AUTH_PASS"), "Optional HTTP Basic Auth password")
+		syncInterval         = flag.Duration("power-sync-interval", 60*time.Second, "Periodic BMC power & health sync interval (0 disables)")
 	)
 	flag.Parse()
 
@@ -68,9 +85,14 @@ func main() {
 		os.Exit(1)
 	}
 
+	var blobStore store.MediaBlobStore
+	if bs, ok := st.(store.MediaBlobStore); ok {
+		blobStore = bs
+	}
 	mediaMgr, err := media.NewManager(media.Config{
-		RootDir: *mediaDir,
-		BaseURL: *mediaBaseURL,
+		RootDir:   *mediaDir,
+		BaseURL:   *mediaBaseURL,
+		BlobStore: blobStore,
 	})
 	if err != nil {
 		logger.Error("failed to initialize media manager", "dir", *mediaDir, "err", err)
@@ -80,6 +102,7 @@ func main() {
 	metrics := telemetry.NewMetrics()
 	eng := engine.New(st, drv, metrics, logger)
 	eng.SetMediaService(mediaMgr)
+	eng.SetMaxConcurrentDeploys(*maxConcurrentDeploys)
 	eng.SetAgentClient(ipa.NewClient(), engine.AgentConfig{
 		APIURL:           *apiURL,
 		DefaultIPAISO:    *ipaISO,
@@ -87,7 +110,6 @@ func main() {
 		HeartbeatTimeout: *heartbeatTimeout,
 	})
 
-	// When backed by SQLite or PostgreSQL, attach River durable workflows automatically!
 	var riverDisp *workflow.RiverDispatcher
 	if sqlStore, ok := st.(store.SQLBacked); ok {
 		riverDisp, err = workflow.NewRiverDispatcher(sqlStore, eng, workflow.RiverConfig{
@@ -127,6 +149,7 @@ func main() {
 			"listen", *listenAddr,
 			"bmc_driver", *bmcDriver,
 			"media_base_url", *mediaBaseURL,
+			"max_concurrent_deploys", *maxConcurrentDeploys,
 			"fast_track", *fastTrack,
 			"tls", *tlsCert != "",
 		)
@@ -155,6 +178,75 @@ func main() {
 		}
 	}
 	eng.Wait()
+}
+
+func runMigrateFromIronic(args []string) {
+	fs := flag.NewFlagSet("migrate-from-ironic", flag.ExitOnError)
+	ironicURL := fs.String("ironic-url", "", "Source OpenStack Ironic API URL (e.g. https://ironic:6385)")
+	ironicUser := fs.String("ironic-user", "", "Optional Basic Auth username for source Ironic")
+	ironicPass := fs.String("ironic-pass", "", "Optional Basic Auth password for source Ironic")
+	microversion := fs.String("ironic-microversion", "1.89", "Ironic API microversion")
+	insecure := fs.Bool("insecure", false, "Skip TLS verification when connecting to source Ironic")
+	dryRun := fs.Bool("dry-run", false, "Read from source Ironic without writing to destination DB")
+	dbDSN := fs.String("db", envOrDefault("SARCASTIC_DB", "sarcastic.db"), "Destination sarcastic DB DSN (sqlite://... or postgres://...)")
+	_ = fs.Parse(args)
+
+	ctx := context.Background()
+	dst, err := openStore(ctx, *dbDSN)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "open destination db: %v\n", err)
+		os.Exit(1)
+	}
+	defer dst.Close()
+
+	report, err := migrate.ImportFromIronic(ctx, migrate.IronicImportConfig{
+		Endpoint:     *ironicURL,
+		Username:     *ironicUser,
+		Password:     *ironicPass,
+		Microversion: *microversion,
+		Insecure:     *insecure,
+		DryRun:       *dryRun,
+	}, dst)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "migrate-from-ironic failed: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("Import complete (dry_run=%v): nodes_imported=%d nodes_updated=%d ports=%d inventories=%d bios=%d firmware=%d warnings=%d\n",
+		*dryRun, report.NodesImported, report.NodesUpdated, report.PortsImported, report.Inventories, report.BIOSSets, report.FirmwareSets, len(report.SkippedWarnings))
+}
+
+func runDBMigrate(args []string) {
+	fs := flag.NewFlagSet("db-migrate", flag.ExitOnError)
+	fromDSN := fs.String("from", "", "Source sarcastic DB DSN (e.g. sqlite:///data/sarcastic.db)")
+	toDSN := fs.String("to", "", "Destination sarcastic DB DSN (e.g. postgres://...)")
+	_ = fs.Parse(args)
+
+	if *fromDSN == "" || *toDSN == "" {
+		fmt.Fprintln(os.Stderr, "both --from and --to DSNs are required")
+		os.Exit(1)
+	}
+	ctx := context.Background()
+	src, err := openStore(ctx, *fromDSN)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "open source db: %v\n", err)
+		os.Exit(1)
+	}
+	defer src.Close()
+
+	dst, err := openStore(ctx, *toDSN)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "open destination db: %v\n", err)
+		os.Exit(1)
+	}
+	defer dst.Close()
+
+	report, err := migrate.CopyStore(ctx, src, dst)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "db-migrate failed: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("DB migration complete: nodes_imported=%d nodes_updated=%d ports=%d inventories=%d bios=%d firmware=%d\n",
+		report.NodesImported, report.NodesUpdated, report.PortsImported, report.Inventories, report.BIOSSets, report.FirmwareSets)
 }
 
 func openStore(ctx context.Context, dsn string) (store.Store, error) {

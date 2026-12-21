@@ -1,37 +1,38 @@
 # Deploying `sarcastic` as a Drop-In Replacement for Ironic in Metal3
 
-1. **Build & push the container image:**
+## Option A: Single-Node SQLite + River (Dev / Lab / Edge)
+```bash
+kubectl apply -f deploy/k8s/sarcastic.yaml
+```
+
+## Option B: Multi-Replica HA (100–1,000+ Servers, CloudNativePG + River)
+1. Install [CloudNativePG](https://cloudnative-pg.io/) in the management cluster and create the 3-node PostgreSQL HA cluster:
    ```bash
-   docker build -f deploy/Containerfile -t ghcr.io/sarcastic-metal/sarcastic:latest .
-   docker push ghcr.io/sarcastic-metal/sarcastic:latest
+   kubectl apply -f deploy/k8s/ha/postgres-cnpg.yaml
    ```
-
-2. **Deploy `sarcastic`:**
-   Update `SARCASTIC_API_URL`, `SARCASTIC_MEDIA_BASE_URL` (reachable from your Dell iDRAC BMCs and bare-metal provisioning network), and `ironic-credentials` in `deploy/k8s/sarcastic.yaml`, then apply:
+2. Deploy 3 stateless `sarcastic` replicas (per-node `configdrive.iso` & `boot.iso` are stored in Postgres and served statelessly with HTTP Range support by every replica):
    ```bash
-   kubectl apply -f deploy/k8s/sarcastic.yaml
+   kubectl apply -f deploy/k8s/ha/sarcastic-ha.yaml
    ```
+   *(For 100–1,000 Dell iDRACs, route `sarcastic` pod traffic directly to the OOB VLAN without SNAT, and serve large OS/IPA images from S3/MinIO or an HTTP cache.)*
 
-3. **Point Metal3 Bare Metal Operator (BMO `v0.14` / `v0.15` / `main`) at `sarcastic`:**
-   Configure BMO's `ironic` ConfigMap / environment:
-   ```yaml
-   IRONIC_ENDPOINT: http://sarcastic.baremetal-operator-system.svc.cluster.local:6385/v1/
-   IRONIC_CACERT_FILE: "" # or mount TLS CA if --tls-cert/--tls-key are enabled
-   ```
-   Ensure BMO mounts the same `ironic-credentials` Secret for HTTP Basic Auth.
+---
 
-4. **Create a Dell PowerEdge `BareMetalHost`:**
-   ```yaml
-   apiVersion: metal3.io/v1alpha1
-   kind: BareMetalHost
-   metadata:
-     name: dell-r650-01
-     namespace: baremetal-operator-system
-   spec:
-     online: true
-     bootMACAddress: aa:bb:cc:dd:ee:01
-     bmc:
-       address: idrac-redfish://10.0.0.10/redfish/v1/Systems/System.Embedded.1
-       credentialsName: dell-r650-01-bmc-secret
-       disableCertificateVerification: true
+## Zero-Reboot Migration from Existing OpenStack Ironic
+1. Pause Metal3 BMO reconciliation (`kubectl scale deploy/baremetal-operator-controller-manager --replicas=0`).
+2. Import live nodes, ports, inventories, BIOS, and firmware into `sarcastic`:
+   ```bash
+   sarcastic migrate-from-ironic \
+     --ironic-url https://old-ironic:6385 \
+     --ironic-user metal3 --ironic-pass "$IRONIC_PASS" \
+     --db postgres://sarcastic:...@sarcastic-pg-rw:5432/sarcastic
    ```
+3. Point BMO's `IRONIC_ENDPOINT` at `http(s)://sarcastic.baremetal-operator-system.svc.cluster.local:6385/v1/` and scale BMO back to `1`.
+4. BMO reconciles every `BareMetalHost` against the imported `active` node UUIDs without rebooting running servers.
+
+## Upgrading `sarcastic` SQLite → PostgreSQL HA
+```bash
+sarcastic db-migrate \
+  --from sqlite:///data/sarcastic.db \
+  --to postgres://sarcastic:...@sarcastic-pg-rw:5432/sarcastic
+```

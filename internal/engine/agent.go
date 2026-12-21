@@ -399,6 +399,15 @@ func (e *Engine) executeIPACleanSteps(ctx context.Context, node *domain.Node, ca
 }
 
 func (e *Engine) executeIPADiskDeploy(ctx context.Context, node *domain.Node, ep bmc.Endpoint, callbackURL, token string) error {
+	if e.deploySem != nil {
+		select {
+		case e.deploySem <- struct{}{}:
+			defer func() { <-e.deploySem }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
 	imageSource, _ := node.InstanceInfo["image_source"].(string)
 	if imageSource == "" {
 		return fmt.Errorf("instance_info.image_source is required for disk deployment")

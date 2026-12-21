@@ -31,6 +31,15 @@ type SyncClaimer interface {
 	ClaimNodesForPowerSync(ctx context.Context, limit int, nextInterval time.Duration) ([]*domain.Node, error)
 }
 
+// MediaBlobStore stores small per-node virtual media ISOs (configdrive.iso, boot.iso)
+// inside the database so any stateless sarcastic replica can serve them over HTTPS
+// with Range support and zero shared-filesystem dependency.
+type MediaBlobStore interface {
+	SaveNodeMedia(ctx context.Context, nodeUUID, name string, data []byte) error
+	GetNodeMedia(ctx context.Context, nodeUUID, name string) ([]byte, error)
+	DeleteNodeMedia(ctx context.Context, nodeUUID string) error
+}
+
 // NodeFilter filters GET /v1/nodes queries.
 type NodeFilter struct {
 	ProvisionState domain.ProvisionState

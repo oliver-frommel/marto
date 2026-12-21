@@ -17,7 +17,11 @@ make all
 # Single-node SQLite + River durable workflows:
 ./bin/sarcastic --listen :6385 --db sqlite://sarcastic.db
 # Multi-replica HA PostgreSQL + River durable workflows:
-./bin/sarcastic --listen :6385 --db postgres://sarcastic:secret@pg-rw:5432/sarcastic
+./bin/sarcastic --listen :6385 --db postgres://sarcastic:secret@pg-rw:5432/sarcastic --max-concurrent-deploys 50
+# Zero-reboot import from live OpenStack Ironic:
+./bin/sarcastic migrate-from-ironic --ironic-url https://ironic:6385 --db postgres://...
+# Upgrade SQLite -> PostgreSQL HA:
+./bin/sarcastic db-migrate --from sqlite://sarcastic.db --to postgres://...
 ```
 
 Key endpoints:

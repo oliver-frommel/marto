@@ -34,6 +34,7 @@ type Engine struct {
 	agent           agent.Client
 	agentCfg        AgentConfig
 	dispatcher      Dispatcher
+	deploySem       chan struct{}
 	jobPollInterval time.Duration
 	metrics         *telemetry.Metrics
 	logger          *slog.Logger
@@ -49,6 +50,16 @@ type Engine struct {
 // SetDispatcher attaches a durable workflow dispatcher (e.g., River on SQLite/Postgres).
 func (e *Engine) SetDispatcher(d Dispatcher) {
 	e.dispatcher = d
+}
+
+// SetMaxConcurrentDeploys bounds simultaneous OS/ISO deployments per replica to
+// protect rack uplinks and image servers during large fleet rollouts.
+func (e *Engine) SetMaxConcurrentDeploys(limit int) {
+	if limit > 0 {
+		e.deploySem = make(chan struct{}, limit)
+	} else {
+		e.deploySem = nil
+	}
 }
 
 // SetJobPollInterval configures how frequently Redfish/iDRAC async jobs are polled.
@@ -481,6 +492,15 @@ func (e *Engine) RunProvisionTask(ctx context.Context, nodeUUID string, verb dom
 }
 
 func (e *Engine) deployNode(ctx context.Context, node *domain.Node, ep bmc.Endpoint) error {
+	if e.deploySem != nil {
+		select {
+		case e.deploySem <- struct{}{}:
+			defer func() { <-e.deploySem }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
 	bootISO, _ := node.InstanceInfo["boot_iso"].(string)
 	isLiveISO := node.DeployInterface == "ramdisk" || bootISO != ""
 

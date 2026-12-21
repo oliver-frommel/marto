@@ -19,14 +19,19 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sarcastic-metal/sarcastic/internal/store"
 )
 
 // Manager implements Service: streaming HTTP image cache, pure-Go ISO9660
 // configdrive builder, and embedded HTTP(S) virtual media file server.
+// When BlobStore is configured, per-node ISOs (configdrive.iso, boot.iso) are
+// stored in SQLite/PostgreSQL so any stateless replica can serve them with HTTP Range support.
 type Manager struct {
 	rootDir    string
 	baseURL    string
 	httpClient *http.Client
+	blobStore  store.MediaBlobStore
 
 	mu       sync.Mutex
 	inFlight map[string]*sync.Mutex
@@ -34,9 +39,10 @@ type Manager struct {
 
 // Config configures the Media Manager.
 type Config struct {
-	RootDir    string            // Local directory for cached images & per-node ISOs
-	BaseURL    string            // Externally reachable URL prefix BMCs mount from (e.g. https://10.0.0.5:6385/media)
-	HTTPClient *http.Client      // Optional custom HTTP client for downloading upstream images
+	RootDir    string               // Local directory for cached large OS/IPA images
+	BaseURL    string               // Externally reachable URL prefix BMCs mount from (e.g. https://10.0.0.5:6385/media)
+	HTTPClient *http.Client         // Optional custom HTTP client for downloading upstream images
+	BlobStore  store.MediaBlobStore // Optional DB blob store for stateless multi-replica node ISOs
 }
 
 func NewManager(cfg Config) (*Manager, error) {
@@ -56,14 +62,32 @@ func NewManager(cfg Config) (*Manager, error) {
 		rootDir:    cfg.RootDir,
 		baseURL:    strings.TrimRight(cfg.BaseURL, "/"),
 		httpClient: client,
+		blobStore:  cfg.BlobStore,
 		inFlight:   make(map[string]*sync.Mutex),
 	}, nil
 }
 
 // Handler returns an http.Handler serving cached images and per-node ISOs.
-// Mount with http.StripPrefix("/media/", mgr.Handler()) on the API or media server.
+// Per-node ISOs (/nodes/{uuid}/{file}) are served directly from BlobStore when
+// configured (with HTTP Range support via http.ServeContent for Dell iDRAC virtual media),
+// falling back to local disk otherwise.
 func (m *Manager) Handler() http.Handler {
-	return http.FileServer(http.Dir(m.rootDir))
+	fs := http.FileServer(http.Dir(m.rootDir))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		clean := strings.TrimPrefix(r.URL.Path, "/")
+		if m.blobStore != nil && strings.HasPrefix(clean, "nodes/") {
+			parts := strings.Split(strings.TrimPrefix(clean, "nodes/"), "/")
+			if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
+				data, err := m.blobStore.GetNodeMedia(r.Context(), parts[0], parts[1])
+				if err == nil {
+					w.Header().Set("Content-Type", "application/octet-stream")
+					http.ServeContent(w, r, parts[1], time.Time{}, bytes.NewReader(data))
+					return
+				}
+			}
+		}
+		fs.ServeHTTP(w, r)
+	})
 }
 
 func (m *Manager) lockKey(key string) func() {
@@ -156,14 +180,9 @@ func (m *Manager) EnsureCachedImage(ctx context.Context, sourceURL, checksum, ch
 }
 
 // BuildConfigDriveISO writes a cloud-init config-2 ISO9660 image for nodeUUID
+// (to BlobStore when configured for multi-replica HA, otherwise local disk)
 // and returns its served URL.
-func (m *Manager) BuildConfigDriveISO(_ context.Context, nodeUUID string, input ConfigDriveInput) (string, error) {
-	nodeDir := filepath.Join(m.rootDir, "nodes", nodeUUID)
-	if err := os.MkdirAll(nodeDir, 0o755); err != nil {
-		return "", err
-	}
-	destPath := filepath.Join(nodeDir, "configdrive.iso")
-
+func (m *Manager) BuildConfigDriveISO(ctx context.Context, nodeUUID string, input ConfigDriveInput) (string, error) {
 	var isoBytes []byte
 	if len(input.RawISO) > 0 {
 		isoBytes = input.RawISO
@@ -187,7 +206,18 @@ func (m *Manager) BuildConfigDriveISO(_ context.Context, nodeUUID string, input 
 		}
 	}
 
-	if err := os.WriteFile(destPath, isoBytes, 0o644); err != nil {
+	if m.blobStore != nil {
+		if err := m.blobStore.SaveNodeMedia(ctx, nodeUUID, "configdrive.iso", isoBytes); err != nil {
+			return "", err
+		}
+		return m.baseURL + "/nodes/" + nodeUUID + "/configdrive.iso", nil
+	}
+
+	nodeDir := filepath.Join(m.rootDir, "nodes", nodeUUID)
+	if err := os.MkdirAll(nodeDir, 0o755); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "configdrive.iso"), isoBytes, 0o644); err != nil {
 		return "", err
 	}
 	return m.baseURL + "/nodes/" + nodeUUID + "/configdrive.iso", nil
@@ -252,13 +282,9 @@ func ParseConfigDrive(raw any) (ConfigDriveInput, error) {
 	}
 }
 
-// BuildBootISO prepares per-node IPA boot media (full El Torito repacking lands in Phase 3).
-func (m *Manager) BuildBootISO(_ context.Context, opts BootISOOptions) (string, error) {
-	nodeDir := filepath.Join(m.rootDir, "nodes", opts.NodeUUID)
-	if err := os.MkdirAll(nodeDir, 0o755); err != nil {
-		return "", err
-	}
-	destPath := filepath.Join(nodeDir, "boot.iso")
+// BuildBootISO prepares per-node IPA boot media with embedded cmdline, TLS CA,
+// and optional static network_data.json (for zero-DHCP virtual media boot).
+func (m *Manager) BuildBootISO(ctx context.Context, opts BootISOOptions) (string, error) {
 	files := []ISOFile{
 		{Path: "ipa/cmdline", Content: []byte(strings.Join(opts.KernelArgs, " "))},
 	}
@@ -272,14 +298,27 @@ func (m *Manager) BuildBootISO(_ context.Context, opts BootISOOptions) (string, 
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(destPath, isoBytes, 0o644); err != nil {
+	if m.blobStore != nil {
+		if err := m.blobStore.SaveNodeMedia(ctx, opts.NodeUUID, "boot.iso", isoBytes); err != nil {
+			return "", err
+		}
+		return m.baseURL + "/nodes/" + opts.NodeUUID + "/boot.iso", nil
+	}
+	nodeDir := filepath.Join(m.rootDir, "nodes", opts.NodeUUID)
+	if err := os.MkdirAll(nodeDir, 0o755); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "boot.iso"), isoBytes, 0o644); err != nil {
 		return "", err
 	}
 	return m.baseURL + "/nodes/" + opts.NodeUUID + "/boot.iso", nil
 }
 
-// CleanupNodeMedia removes temporary configdrive and boot ISOs for a node.
-func (m *Manager) CleanupNodeMedia(_ context.Context, nodeUUID string) error {
+// CleanupNodeMedia removes temporary configdrive and boot ISOs from BlobStore and disk.
+func (m *Manager) CleanupNodeMedia(ctx context.Context, nodeUUID string) error {
+	if m.blobStore != nil {
+		_ = m.blobStore.DeleteNodeMedia(ctx, nodeUUID)
+	}
 	return os.RemoveAll(filepath.Join(m.rootDir, "nodes", nodeUUID))
 }
 

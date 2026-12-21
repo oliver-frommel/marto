@@ -20,6 +20,7 @@ type Store struct {
 	inventory map[string]*domain.Inventory
 	bios      map[string][]domain.BIOSSetting
 	firmware  map[string][]domain.FirmwareComponent
+	media     map[string]map[string][]byte
 }
 
 func New() *Store {
@@ -29,6 +30,7 @@ func New() *Store {
 		inventory: make(map[string]*domain.Inventory),
 		bios:      make(map[string][]domain.BIOSSetting),
 		firmware:  make(map[string][]domain.FirmwareComponent),
+		media:     make(map[string]map[string][]byte),
 	}
 }
 
@@ -176,6 +178,7 @@ func (s *Store) DeleteNode(_ context.Context, ident string) error {
 	delete(s.inventory, n.UUID)
 	delete(s.bios, n.UUID)
 	delete(s.firmware, n.UUID)
+	delete(s.media, n.UUID)
 	for pid, p := range s.ports {
 		if p.NodeUUID == n.UUID {
 			delete(s.ports, pid)
@@ -317,6 +320,38 @@ func (s *Store) GetFirmwareComponents(_ context.Context, nodeUUID string) ([]dom
 	cp := make([]domain.FirmwareComponent, len(s.firmware[nodeUUID]))
 	copy(cp, s.firmware[nodeUUID])
 	return cp, nil
+}
+
+func (s *Store) SaveNodeMedia(_ context.Context, nodeUUID, name string, data []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.media[nodeUUID] == nil {
+		s.media[nodeUUID] = make(map[string][]byte)
+	}
+	cp := make([]byte, len(data))
+	copy(cp, data)
+	s.media[nodeUUID][name] = cp
+	return nil
+}
+
+func (s *Store) GetNodeMedia(_ context.Context, nodeUUID, name string) ([]byte, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if m, ok := s.media[nodeUUID]; ok {
+		if data, ok := m[name]; ok {
+			cp := make([]byte, len(data))
+			copy(cp, data)
+			return cp, nil
+		}
+	}
+	return nil, domain.NotFound("media %s for node %s not found", name, nodeUUID)
+}
+
+func (s *Store) DeleteNodeMedia(_ context.Context, nodeUUID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.media, nodeUUID)
+	return nil
 }
 
 func (s *Store) Close() error { return nil }

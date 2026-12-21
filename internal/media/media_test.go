@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sarcastic-metal/sarcastic/internal/media"
+	"github.com/sarcastic-metal/sarcastic/internal/store/memory"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -133,5 +134,48 @@ func TestImageCacheAndServing(t *testing.T) {
 	}
 	if err := mgr.CleanupNodeMedia(context.Background(), "node-123"); err != nil {
 		t.Fatalf("CleanupNodeMedia: %v", err)
+	}
+}
+
+func TestStatelessDBBackedMediaAndRangeRequests(t *testing.T) {
+	ctx := context.Background()
+	sharedDB := memory.New()
+
+	// Replica A builds configdrive.iso into the shared DB (not on Replica B's disk!)
+	replicaA, err := media.NewManager(media.Config{
+		RootDir:   t.TempDir(),
+		BaseURL:   "https://sarcastic.local/media",
+		BlobStore: sharedDB,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cdURL, err := replicaA.BuildConfigDriveISO(ctx, "node-ha-1", media.ConfigDriveInput{
+		UserData: []byte("#cloud-config\nhostname: ha-node\n"),
+	})
+	if err != nil {
+		t.Fatalf("Replica A BuildConfigDriveISO: %v", err)
+	}
+
+	// Replica B has a completely separate empty local directory, yet serves the exact ISO with HTTP Range support!
+	replicaB, err := media.NewManager(media.Config{
+		RootDir:   t.TempDir(),
+		BaseURL:   "https://sarcastic.local/media",
+		BlobStore: sharedDB,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	relPath := strings.TrimPrefix(cdURL, "https://sarcastic.local/media")
+	req := httptest.NewRequest(http.MethodGet, relPath, nil)
+	req.Header.Set("Range", "bytes=32768-32773") // PVD magic at sector 16 (\x01CD001)
+	rec := httptest.NewRecorder()
+	replicaB.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusPartialContent {
+		t.Fatalf("expected 206 Partial Content for Dell iDRAC Range read, got %d", rec.Code)
+	}
+	if got := rec.Body.Bytes(); len(got) != 6 || got[0] != 0x01 || string(got[1:6]) != "CD001" {
+		t.Fatalf("unexpected Range payload: %x (%q)", got, string(got))
 	}
 }

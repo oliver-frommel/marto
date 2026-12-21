@@ -66,6 +66,14 @@ CREATE TABLE IF NOT EXISTS node_firmware_components (
 	payload JSONB NOT NULL,
 	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS node_media (
+	node_uuid TEXT NOT NULL REFERENCES nodes(uuid) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	data BYTEA NOT NULL,
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (node_uuid, name)
+);
 `
 
 // Store implements store.SQLBacked and store.SyncClaimer backed by PostgreSQL (pgx/v5 stdlib).
@@ -543,4 +551,31 @@ func (s *Store) GetFirmwareComponents(ctx context.Context, nodeUUID string) ([]d
 		return nil, err
 	}
 	return comps, nil
+}
+
+func (s *Store) SaveNodeMedia(ctx context.Context, nodeUUID, name string, data []byte) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO node_media (node_uuid, name, data, updated_at)
+		 VALUES ($1, $2, $3, NOW())
+		 ON CONFLICT(node_uuid, name) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+		nodeUUID, name, data,
+	)
+	return err
+}
+
+func (s *Store) GetNodeMedia(ctx context.Context, nodeUUID, name string) ([]byte, error) {
+	var data []byte
+	err := s.db.QueryRowContext(ctx,
+		`SELECT data FROM node_media WHERE node_uuid = $1 AND name = $2`,
+		nodeUUID, name,
+	).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.NotFound("media %s for node %s not found", name, nodeUUID)
+	}
+	return data, err
+}
+
+func (s *Store) DeleteNodeMedia(ctx context.Context, nodeUUID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM node_media WHERE node_uuid = $1`, nodeUUID)
+	return err
 }

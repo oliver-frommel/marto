@@ -62,6 +62,14 @@ CREATE TABLE IF NOT EXISTS node_firmware_components (
 	payload JSON NOT NULL,
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS node_media (
+	node_uuid TEXT NOT NULL REFERENCES nodes(uuid) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	data BLOB NOT NULL,
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+	PRIMARY KEY (node_uuid, name)
+);
 `
 
 // Store implements store.Store backed by pure-Go SQLite in WAL mode.
@@ -499,4 +507,31 @@ func (s *Store) GetFirmwareComponents(ctx context.Context, nodeUUID string) ([]d
 		return nil, err
 	}
 	return comps, nil
+}
+
+func (s *Store) SaveNodeMedia(ctx context.Context, nodeUUID, name string, data []byte) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO node_media (node_uuid, name, data, updated_at)
+		 VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+		 ON CONFLICT(node_uuid, name) DO UPDATE SET data = excluded.data, updated_at = CURRENT_TIMESTAMP`,
+		nodeUUID, name, data,
+	)
+	return err
+}
+
+func (s *Store) GetNodeMedia(ctx context.Context, nodeUUID, name string) ([]byte, error) {
+	var data []byte
+	err := s.db.QueryRowContext(ctx,
+		`SELECT data FROM node_media WHERE node_uuid = ? AND name = ?`,
+		nodeUUID, name,
+	).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.NotFound("media %s for node %s not found", name, nodeUUID)
+	}
+	return data, err
+}
+
+func (s *Store) DeleteNodeMedia(ctx context.Context, nodeUUID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM node_media WHERE node_uuid = ?`, nodeUUID)
+	return err
 }
