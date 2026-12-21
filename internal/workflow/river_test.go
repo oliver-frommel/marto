@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/oliver-frommel/marto/internal/bmc/mock"
 	"github.com/oliver-frommel/marto/internal/domain"
 	"github.com/oliver-frommel/marto/internal/engine"
+	"github.com/oliver-frommel/marto/internal/store/postgres"
 	"github.com/oliver-frommel/marto/internal/store/sqlite"
 	"github.com/oliver-frommel/marto/internal/telemetry"
 	"github.com/oliver-frommel/marto/internal/workflow"
@@ -219,5 +221,68 @@ func TestRiverSQLiteDurableJobSurvivesRestart(t *testing.T) {
 	}
 	if got.ProvisionState != domain.StateManageable {
 		t.Fatalf("expected persisted River job to move node to manageable after restart, got %s", got.ProvisionState)
+	}
+}
+
+func TestRiverPostgresIntegration(t *testing.T) {
+	dsn := os.Getenv("MARTO_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("MARTO_TEST_POSTGRES_DSN not set; skipping live PostgreSQL River integration test")
+	}
+
+	ctx := context.Background()
+	st, err := postgres.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("postgres.Open: %v", err)
+	}
+	defer st.Close()
+
+	eng := engine.New(st, mock.New(), telemetry.NewMetrics(), nil)
+	disp, err := workflow.NewRiverDispatcher(st, eng, workflow.RiverConfig{
+		MaxWorkers:        4,
+		FetchPollInterval: 50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewRiverDispatcher(postgres): %v", err)
+	}
+	if err := disp.Start(ctx); err != nil {
+		t.Fatalf("River Start(postgres): %v", err)
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = disp.Stop(stopCtx)
+	}()
+	eng.SetDispatcher(disp)
+
+	sub, cancelSub := disp.Client().Subscribe(river.EventKindJobCompleted)
+	defer cancelSub()
+
+	node := &domain.Node{
+		UUID:               "56565656-5656-4565-8565-565656565656",
+		Name:               "pg-river-dell-01",
+		Driver:             "idrac-redfish",
+		DriverInfo:         map[string]any{"redfish_address": "idrac-redfish://10.0.0.56"},
+		DriverInternalInfo: map[string]any{},
+		ProvisionState:     domain.StateEnroll,
+		CreatedAt:          time.Now().UTC(),
+	}
+	_ = st.DeleteNode(ctx, node.UUID)
+	if err := st.CreateNode(ctx, node); err != nil {
+		t.Fatalf("CreateNode: %v", err)
+	}
+	defer func() { _ = st.DeleteNode(ctx, node.UUID) }()
+
+	if err := eng.ChangeProvisionState(ctx, node.UUID, engine.ProvisionRequest{Target: domain.VerbManage}); err != nil {
+		t.Fatalf("ChangeProvisionState(manage): %v", err)
+	}
+	waitJobCompleted(t, sub)
+
+	got, err := st.GetNode(ctx, node.UUID)
+	if err != nil {
+		t.Fatalf("GetNode: %v", err)
+	}
+	if got.ProvisionState != domain.StateManageable {
+		t.Fatalf("expected manageable after Postgres River job, got %s", got.ProvisionState)
 	}
 }
