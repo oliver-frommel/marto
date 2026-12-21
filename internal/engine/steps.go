@@ -86,6 +86,9 @@ func (e *Engine) runBIOSStep(ctx context.Context, node *domain.Node, ep bmc.Endp
 		}
 		if refreshed, err := e.driver.GetBIOSSettings(ctx, ep); err == nil {
 			_ = e.store.SaveBIOSSettings(ctx, node.UUID, refreshed)
+			if err := verifyBIOSSettingsApplied(settings, refreshed); err != nil {
+				return fmt.Errorf("bios.apply_configuration verification: %w", err)
+			}
 		}
 		return nil
 
@@ -265,6 +268,28 @@ func (e *Engine) RecoverOnStartup(ctx context.Context) error {
 				unlock()
 			}
 		}
+	}
+	return nil
+}
+
+func verifyBIOSSettingsApplied(requested map[string]any, actual []domain.BIOSSetting) error {
+	live := make(map[string]any, len(actual))
+	for _, s := range actual {
+		live[s.Name] = s.Value
+	}
+	var mismatches []string
+	for k, want := range requested {
+		got, ok := live[k]
+		if !ok {
+			mismatches = append(mismatches, fmt.Sprintf("%s: missing after apply (want %v)", k, want))
+			continue
+		}
+		if fmt.Sprintf("%v", got) != fmt.Sprintf("%v", want) {
+			mismatches = append(mismatches, fmt.Sprintf("%s: got %v, want %v", k, got, want))
+		}
+	}
+	if len(mismatches) > 0 {
+		return fmt.Errorf("bmc reported BIOS job completed but attributes did not match: %s", strings.Join(mismatches, "; "))
 	}
 	return nil
 }

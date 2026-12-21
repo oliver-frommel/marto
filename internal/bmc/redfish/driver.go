@@ -13,10 +13,16 @@ import (
 	"github.com/sarcastic-metal/sarcastic/internal/domain"
 )
 
-// Driver implements bmc.Driver over DMTF Redfish with Tier-1 Dell iDRAC9/iDRAC10 quirks.
+// Driver implements bmc.Driver over DMTF Redfish with Tier-1 Dell iDRAC9/iDRAC10 quirks,
+// pooled HTTP/TLS connections, X-Auth-Token session reuse, and Write->Verify read-back loops.
 type Driver struct {
-	transport http.RoundTripper
-	timeout   time.Duration
+	transport      http.RoundTripper
+	pool           *transportPool
+	sessions       *sessionCache
+	timeout        time.Duration
+	verifyRetries  int
+	verifyInterval time.Duration
+	bmcResetWait   time.Duration
 }
 
 // Option configures a Redfish Driver.
@@ -30,8 +36,32 @@ func WithTimeout(t time.Duration) Option {
 	return func(d *Driver) { d.timeout = t }
 }
 
+// WithVerifyPolicy configures how many times Redfish writes verify via read-back and retry.
+func WithVerifyPolicy(retries int, interval time.Duration) Option {
+	return func(d *Driver) {
+		if retries > 0 {
+			d.verifyRetries = retries
+		}
+		if interval > 0 {
+			d.verifyInterval = interval
+		}
+	}
+}
+
+// WithBMCResetWait sets how long to pause after triggering a Manager.Reset recovery.
+func WithBMCResetWait(wait time.Duration) Option {
+	return func(d *Driver) { d.bmcResetWait = wait }
+}
+
 func New(opts ...Option) *Driver {
-	d := &Driver{timeout: 30 * time.Second}
+	d := &Driver{
+		pool:           newTransportPool(),
+		sessions:       newSessionCache(),
+		timeout:        30 * time.Second,
+		verifyRetries:  3,
+		verifyInterval: 2 * time.Second,
+		bmcResetWait:   90 * time.Second,
+	}
 	for _, opt := range opts {
 		opt(d)
 	}
@@ -67,7 +97,7 @@ type redfishSystem struct {
 }
 
 func (d *Driver) getSystem(ctx context.Context, ep bmc.Endpoint) (*Client, *redfishSystem, string, error) {
-	c, err := newClient(ep, d.transport, d.timeout)
+	c, err := d.newClient(ep)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -91,21 +121,52 @@ func (d *Driver) Validate(ctx context.Context, ep bmc.Endpoint) error {
 	return err
 }
 
+// ResetBMC triggers a graceful BMC restart (/Managers/{id}/Actions/Manager.Reset)
+// used by SKU recovery branches when a Dell iDRAC virtual media or LC job queue wedges.
+func (d *Driver) ResetBMC(ctx context.Context, ep bmc.Endpoint) error {
+	c, sys, _, err := d.getSystem(ctx, ep)
+	if err != nil {
+		return err
+	}
+	mgrPath, err := c.resolveManagerPath(ctx, sys)
+	if err != nil {
+		return err
+	}
+	_, _, err = c.post(ctx, mgrPath+"/Actions/Manager.Reset", map[string]string{
+		"ResetType": "GracefulRestart",
+	}, nil)
+	if err != nil {
+		return err
+	}
+	// Invalidate cached session since the BMC is restarting.
+	if c.sessions != nil {
+		c.sessions.invalidate(c.baseURL, ep.Username)
+	}
+	return sleepContext(ctx, d.bmcResetWait)
+}
+
 func (d *Driver) GetPowerState(ctx context.Context, ep bmc.Endpoint) (domain.PowerState, error) {
 	_, sys, _, err := d.getSystem(ctx, ep)
 	if err != nil {
 		return domain.PowerUnknown, err
 	}
-	switch strings.ToLower(sys.PowerState) {
+	return parseRedfishPowerState(sys.PowerState), nil
+}
+
+func parseRedfishPowerState(raw string) domain.PowerState {
+	switch strings.ToLower(raw) {
 	case "on", "poweringon":
-		return domain.PowerOn, nil
+		return domain.PowerOn
 	case "off", "poweringoff":
-		return domain.PowerOff, nil
+		return domain.PowerOff
 	default:
-		return domain.PowerUnknown, nil
+		return domain.PowerUnknown
 	}
 }
 
+// SetPowerState executes ComputerSystem.Reset and verifies via read-back that the
+// BMC actually achieved the requested power state. If GracefulShutdown is ignored
+// by the host/BMC, it automatically escalates to ForceOff.
 func (d *Driver) SetPowerState(ctx context.Context, ep bmc.Endpoint, target string) error {
 	c, sys, _, err := d.getSystem(ctx, ep)
 	if err != nil {
@@ -116,41 +177,82 @@ func (d *Driver) SetPowerState(ctx context.Context, ep bmc.Endpoint, target stri
 		resetTarget = sys.ODataID + "/Actions/ComputerSystem.Reset"
 	}
 
-	var resetType string
+	var (
+		resetType string
+		wantPower domain.PowerState
+	)
 	switch target {
 	case "power on":
 		if strings.EqualFold(sys.PowerState, "On") {
 			return nil
 		}
 		resetType = "On"
+		wantPower = domain.PowerOn
 	case "power off":
 		if strings.EqualFold(sys.PowerState, "Off") {
 			return nil
 		}
 		resetType = "ForceOff"
+		wantPower = domain.PowerOff
 	case "soft power off":
 		if strings.EqualFold(sys.PowerState, "Off") {
 			return nil
 		}
 		resetType = "GracefulShutdown"
+		wantPower = domain.PowerOff
 	case "rebooting":
 		if strings.EqualFold(sys.PowerState, "Off") {
 			resetType = "On"
 		} else {
 			resetType = "ForceRestart"
 		}
+		wantPower = domain.PowerOn
 	case "soft rebooting":
 		if strings.EqualFold(sys.PowerState, "Off") {
 			resetType = "On"
 		} else {
 			resetType = "GracefulRestart"
 		}
+		wantPower = domain.PowerOn
 	default:
 		return domain.BadRequest("unsupported power state target %q", target)
 	}
 
-	_, _, err = c.post(ctx, resetTarget, map[string]string{"ResetType": resetType}, nil)
-	return err
+	if _, _, err := c.post(ctx, resetTarget, map[string]string{"ResetType": resetType}, nil); err != nil {
+		return err
+	}
+
+	// Read-back verify that the BMC actually reached wantPower.
+	if d.waitPowerState(ctx, c, sys.ODataID, wantPower) {
+		return nil
+	}
+
+	// Escalate ignored soft power off to ForceOff.
+	if target == "soft power off" {
+		if _, _, err := c.post(ctx, resetTarget, map[string]string{"ResetType": "ForceOff"}, nil); err != nil {
+			return err
+		}
+		if d.waitPowerState(ctx, c, sys.ODataID, domain.PowerOff) {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("bmc did not reach expected power state %q after %s", wantPower, resetType)
+}
+
+func (d *Driver) waitPowerState(ctx context.Context, c *Client, sysPath string, want domain.PowerState) bool {
+	for attempt := 0; attempt < d.verifyRetries; attempt++ {
+		var cur redfishSystem
+		if _, err := c.get(ctx, sysPath, &cur); err == nil && parseRedfishPowerState(cur.PowerState) == want {
+			return true
+		}
+		if attempt+1 < d.verifyRetries {
+			if err := sleepContext(ctx, d.verifyInterval); err != nil {
+				return false
+			}
+		}
+	}
+	return false
 }
 
 func (d *Driver) GetHealth(ctx context.Context, ep bmc.Endpoint) (domain.HealthState, error) {
@@ -186,37 +288,65 @@ func (d *Driver) GetBootDevice(ctx context.Context, ep bmc.Endpoint) (bmc.BootCo
 	}, nil
 }
 
+// SetBootDevice patches System.Boot and verifies via read-back that the BMC actually
+// persisted the boot override (retrying with fresh ETag if silently dropped).
 func (d *Driver) SetBootDevice(ctx context.Context, ep bmc.Endpoint, cfg bmc.BootConfig) error {
-	c, sys, etag, err := d.getSystem(ctx, ep)
-	if err != nil {
-		return err
-	}
-	boot := map[string]any{}
-	if cfg.Device != "" {
-		boot["BootSourceOverrideTarget"] = ironicTargetToRedfish(cfg.Device)
-		if cfg.Persistent {
-			boot["BootSourceOverrideEnabled"] = "Continuous"
-		} else {
-			boot["BootSourceOverrideEnabled"] = "Once"
-		}
-	}
+	wantTarget := ironicTargetToRedfish(cfg.Device)
+	wantMode := ""
 	if cfg.Mode != "" {
-		boot["BootSourceOverrideMode"] = ironicModeToRedfish(cfg.Mode)
+		wantMode = ironicModeToRedfish(cfg.Mode)
 	}
-	if len(boot) > 0 {
-		if _, _, err := c.patch(ctx, sys.ODataID, map[string]any{"Boot": boot}, etag, nil); err != nil {
-			return err
-		}
-	}
-	if cfg.SecureBoot != nil && sys.SecureBoot.ODataID != "" {
-		_, _, err := c.patch(ctx, sys.SecureBoot.ODataID, map[string]any{
-			"SecureBootEnable": *cfg.SecureBoot,
-		}, "", nil)
+
+	var lastErr error
+	for attempt := 0; attempt < d.verifyRetries; attempt++ {
+		c, sys, etag, err := d.getSystem(ctx, ep)
 		if err != nil {
 			return err
 		}
+		boot := map[string]any{}
+		if cfg.Device != "" {
+			boot["BootSourceOverrideTarget"] = wantTarget
+			if cfg.Persistent {
+				boot["BootSourceOverrideEnabled"] = "Continuous"
+			} else {
+				boot["BootSourceOverrideEnabled"] = "Once"
+			}
+		}
+		if wantMode != "" {
+			boot["BootSourceOverrideMode"] = wantMode
+		}
+		if len(boot) > 0 {
+			if _, _, err := c.patch(ctx, sys.ODataID, map[string]any{"Boot": boot}, etag, nil); err != nil {
+				lastErr = err
+				continue
+			}
+			// Read-back verify
+			var check redfishSystem
+			if _, err := c.get(ctx, sys.ODataID, &check); err != nil {
+				lastErr = err
+				continue
+			}
+			targetOK := cfg.Device == "" || strings.EqualFold(check.Boot.BootSourceOverrideTarget, wantTarget)
+			modeOK := wantMode == "" || check.Boot.BootSourceOverrideMode == "" || strings.EqualFold(check.Boot.BootSourceOverrideMode, wantMode)
+			if !targetOK || !modeOK {
+				lastErr = fmt.Errorf("bmc ignored boot override: got target=%q mode=%q, want target=%q mode=%q",
+					check.Boot.BootSourceOverrideTarget, check.Boot.BootSourceOverrideMode, wantTarget, wantMode)
+				if err := sleepContext(ctx, d.verifyInterval); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		if cfg.SecureBoot != nil && sys.SecureBoot.ODataID != "" {
+			if _, _, err := c.patch(ctx, sys.SecureBoot.ODataID, map[string]any{
+				"SecureBootEnable": *cfg.SecureBoot,
+			}, "", nil); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	return nil
+	return lastErr
 }
 
 type redfishVirtualMedia struct {
@@ -243,7 +373,6 @@ func (d *Driver) listRedfishVirtualMedia(ctx context.Context, c *Client, sys *re
 	}
 	var col collection
 	if _, err := c.get(ctx, mgrPath+"/VirtualMedia", &col); err != nil {
-		// Some newer Redfish implementations expose VirtualMedia under Systems directly.
 		if _, err2 := c.get(ctx, sys.ODataID+"/VirtualMedia", &col); err2 != nil {
 			return nil, err
 		}
@@ -284,40 +413,72 @@ func (d *Driver) ListVirtualMedia(ctx context.Context, ep bmc.Endpoint) ([]domai
 	return out, nil
 }
 
+// AttachVirtualMedia mounts imageURL on the target slot and verifies via read-back
+// that Inserted==true && Image==imageURL. Retries on silent BMC drops, and triggers
+// Dell iDRAC Manager.Reset recovery if virtual media remains wedged.
 func (d *Driver) AttachVirtualMedia(ctx context.Context, ep bmc.Endpoint, deviceType, imageURL string) error {
-	c, sys, _, err := d.getSystem(ctx, ep)
-	if err != nil {
-		return err
-	}
-	vms, err := d.listRedfishVirtualMedia(ctx, c, sys)
-	if err != nil {
-		return err
-	}
-	slot, ok := selectVirtualMediaSlot(vms, deviceType, isIDRAC(ep, sys))
-	if !ok {
-		return fmt.Errorf("no Redfish VirtualMedia slot matching device_type %q found", deviceType)
-	}
+	var lastErr error
+	bmcResetAttempted := false
 
-	// Eject first if already inserted (Dell iDRAC rejects InsertMedia on an occupied slot).
-	if slot.Inserted {
-		ejectTarget := slot.Actions.EjectMedia.Target
-		if ejectTarget == "" {
-			ejectTarget = slot.ODataID + "/Actions/VirtualMedia.EjectMedia"
+	for attempt := 0; attempt < d.verifyRetries; attempt++ {
+		c, sys, _, err := d.getSystem(ctx, ep)
+		if err != nil {
+			return err
 		}
-		_, _, _ = c.post(ctx, ejectTarget, map[string]any{}, nil)
-	}
+		dell := isIDRAC(ep, sys)
+		vms, err := d.listRedfishVirtualMedia(ctx, c, sys)
+		if err != nil {
+			return err
+		}
+		slot, ok := selectVirtualMediaSlot(vms, deviceType, dell)
+		if !ok {
+			return fmt.Errorf("no Redfish VirtualMedia slot matching device_type %q found", deviceType)
+		}
 
-	insertTarget := slot.Actions.InsertMedia.Target
-	if insertTarget == "" {
-		insertTarget = slot.ODataID + "/Actions/VirtualMedia.InsertMedia"
+		// Dell iDRAC rejects InsertMedia on an already-occupied slot.
+		if slot.Inserted {
+			ejectTarget := slot.Actions.EjectMedia.Target
+			if ejectTarget == "" {
+				ejectTarget = slot.ODataID + "/Actions/VirtualMedia.EjectMedia"
+			}
+			_, _, _ = c.post(ctx, ejectTarget, map[string]any{}, nil)
+		}
+
+		insertTarget := slot.Actions.InsertMedia.Target
+		if insertTarget == "" {
+			insertTarget = slot.ODataID + "/Actions/VirtualMedia.InsertMedia"
+		}
+		payload := map[string]any{
+			"Image":          imageURL,
+			"Inserted":       true,
+			"WriteProtected": true,
+		}
+		if _, _, err := c.post(ctx, insertTarget, payload, nil); err != nil {
+			lastErr = err
+		} else {
+			// Read-back verify ("don't trust a BMC that says yes")
+			var verified redfishVirtualMedia
+			if _, err := c.get(ctx, slot.ODataID, &verified); err == nil && verified.Inserted && verified.Image == imageURL {
+				return nil
+			}
+			lastErr = fmt.Errorf("bmc reported InsertMedia success but read-back shows inserted=%v image=%q (want %q)",
+				verified.Inserted, verified.Image, imageURL)
+		}
+
+		// Dell iDRAC recovery branch: if virtual media stays wedged before the final attempt,
+		// reset the iDRAC manager once and retry.
+		if dell && !bmcResetAttempted && attempt == d.verifyRetries-2 && d.verifyRetries >= 3 {
+			bmcResetAttempted = true
+			_ = d.ResetBMC(ctx, ep)
+			continue
+		}
+		if attempt+1 < d.verifyRetries {
+			if err := sleepContext(ctx, d.verifyInterval); err != nil {
+				return err
+			}
+		}
 	}
-	payload := map[string]any{
-		"Image":          imageURL,
-		"Inserted":       true,
-		"WriteProtected": true,
-	}
-	_, _, err = c.post(ctx, insertTarget, payload, nil)
-	return err
+	return lastErr
 }
 
 func (d *Driver) DetachVirtualMedia(ctx context.Context, ep bmc.Endpoint, deviceType string) error {
@@ -325,6 +486,7 @@ func (d *Driver) DetachVirtualMedia(ctx context.Context, ep bmc.Endpoint, device
 	if err != nil {
 		return err
 	}
+	dell := isIDRAC(ep, sys)
 	vms, err := d.listRedfishVirtualMedia(ctx, c, sys)
 	if err != nil {
 		return err
@@ -333,15 +495,33 @@ func (d *Driver) DetachVirtualMedia(ctx context.Context, ep bmc.Endpoint, device
 		if !vm.Inserted {
 			continue
 		}
-		if deviceType != "" && !slotMatchesDeviceType(vm, deviceType, isIDRAC(ep, sys)) {
+		if deviceType != "" && !slotMatchesDeviceType(vm, deviceType, dell) {
 			continue
 		}
 		ejectTarget := vm.Actions.EjectMedia.Target
 		if ejectTarget == "" {
 			ejectTarget = vm.ODataID + "/Actions/VirtualMedia.EjectMedia"
 		}
-		if _, _, err := c.post(ctx, ejectTarget, map[string]any{}, nil); err != nil {
-			return err
+		var lastErr error
+		for attempt := 0; attempt < d.verifyRetries; attempt++ {
+			if _, _, err := c.post(ctx, ejectTarget, map[string]any{}, nil); err != nil {
+				lastErr = err
+			} else {
+				var check redfishVirtualMedia
+				if _, err := c.get(ctx, vm.ODataID, &check); err == nil && !check.Inserted {
+					lastErr = nil
+					break
+				}
+				lastErr = fmt.Errorf("bmc reported EjectMedia success on %s but media remains inserted", vm.ODataID)
+			}
+			if attempt+1 < d.verifyRetries {
+				if err := sleepContext(ctx, d.verifyInterval); err != nil {
+					return err
+				}
+			}
+		}
+		if lastErr != nil {
+			return lastErr
 		}
 	}
 	return nil
@@ -400,7 +580,6 @@ func (d *Driver) GetBIOSSettings(ctx context.Context, ep bmc.Endpoint) ([]domain
 		return nil, err
 	}
 
-	// Best-effort fetch of BiosRegistry metadata (populates Metal3 FirmwareSchema fields).
 	regMeta := d.fetchBIOSRegistry(ctx, c, bios.AttributeRegistry)
 
 	out := make([]domain.BIOSSetting, 0, len(bios.Attributes))
@@ -428,7 +607,6 @@ func (d *Driver) fetchBIOSRegistry(ctx context.Context, c *Client, registryName 
 	var regFile redfishRegistryFile
 	regPath := "/redfish/v1/Registries/" + registryName
 	if _, err := c.get(ctx, regPath, &regFile); err != nil {
-		// Dell iDRAC often exposes the registry under BiosRegistry directly.
 		if _, err2 := c.get(ctx, "/redfish/v1/Systems/System.Embedded.1/Bios/BiosRegistry", &regFile); err2 != nil {
 			return nil
 		}
@@ -613,7 +791,6 @@ func (d *Driver) ApplyRAIDConfig(ctx context.Context, ep bmc.Endpoint, target ma
 	if len(col.Members) == 0 {
 		return nil, fmt.Errorf("no Redfish storage controllers found under %s", storagePath)
 	}
-	// Pick first RAID-capable storage controller (e.g. RAID.Integrated.1-1 on Dell PERC).
 	controllerPath := col.Members[0].ODataID
 	for _, m := range col.Members {
 		if strings.Contains(strings.ToUpper(m.ODataID), "RAID") {
@@ -682,9 +859,6 @@ func (d *Driver) createIDRACConfigJob(ctx context.Context, c *Client, sys *redfi
 		return nil, err
 	}
 	jobsPath := mgrPath + "/Jobs"
-
-	// Dell iDRAC quirk: clear stale New/Scheduled jobs for the same target before
-	// scheduling a new LC job, avoiding JCP001 duplicate-job conflicts.
 	d.clearStaleIDRACJobs(ctx, c, jobsPath)
 
 	hdr, _, err := c.post(ctx, jobsPath, map[string]any{
@@ -743,6 +917,20 @@ func (d *Driver) PollJob(ctx context.Context, ep bmc.Endpoint, jobID string) (*b
 		status.Percent = int(pct)
 	}
 	return status, nil
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 func selectVirtualMediaSlot(vms []redfishVirtualMedia, deviceType string, dell bool) (redfishVirtualMedia, bool) {

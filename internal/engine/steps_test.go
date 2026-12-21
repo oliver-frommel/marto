@@ -3,9 +3,11 @@ package engine_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sarcastic-metal/sarcastic/internal/bmc"
 	"github.com/sarcastic-metal/sarcastic/internal/bmc/mock"
 	"github.com/sarcastic-metal/sarcastic/internal/domain"
 	"github.com/sarcastic-metal/sarcastic/internal/engine"
@@ -13,6 +15,15 @@ import (
 	"github.com/sarcastic-metal/sarcastic/internal/store/memory"
 	"github.com/sarcastic-metal/sarcastic/internal/telemetry"
 )
+
+type lyingBIOSDriver struct {
+	*mock.Driver
+}
+
+func (l lyingBIOSDriver) ApplyBIOSSettings(_ context.Context, _ bmc.Endpoint, _ map[string]any) (*bmc.JobStatus, error) {
+	// Pretends BIOS LC job succeeded without actually changing any attribute!
+	return &bmc.JobStatus{ID: "JID_LIAR", State: "Completed", Percent: 100}, nil
+}
 
 func TestOutOfBandBIOSFirmwareRAIDCleanAndServiceSteps(t *testing.T) {
 	ctx := context.Background()
@@ -174,5 +185,45 @@ func TestRecoverOnStartupHandlesInterruptedAndWaitStates(t *testing.T) {
 	}
 	if _, stillSet := n2.DriverInternalInfo["agent_work_in_flight"]; stillSet {
 		t.Fatalf("expected stale agent_work_in_flight cleared on recovery")
+	}
+}
+
+func TestBIOSApplyVerificationCatchesLyingBMC(t *testing.T) {
+	ctx := context.Background()
+	st := memory.New()
+	eng := engine.New(st, lyingBIOSDriver{Driver: mock.New()}, telemetry.NewMetrics(), nil)
+
+	node := &domain.Node{
+		UUID:               "99999999-9999-4999-8999-999999999999",
+		Driver:             "idrac-redfish",
+		DriverInfo:         map[string]any{"redfish_address": "idrac-redfish://10.0.0.99"},
+		DriverInternalInfo: map[string]any{},
+		ProvisionState:     domain.StateManageable,
+		CreatedAt:          time.Now().UTC(),
+	}
+	_ = st.CreateNode(ctx, node)
+
+	err := eng.ChangeProvisionState(ctx, node.UUID, engine.ProvisionRequest{
+		Target: domain.VerbClean,
+		CleanSteps: []domain.Step{
+			{
+				Interface: "bios",
+				Step:      "apply_configuration",
+				Args: map[string]any{
+					"settings": []any{
+						map[string]any{"name": "ProcVirtualization", "value": "Disabled"},
+					},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ChangeProvisionState: %v", err)
+	}
+	eng.Wait()
+
+	got, _ := st.GetNode(ctx, node.UUID)
+	if got.ProvisionState != domain.StateCleanFailed || got.LastError == nil || !strings.Contains(*got.LastError, "ProcVirtualization") {
+		t.Fatalf("expected clean failed naming ProcVirtualization mismatch, got state=%q err=%v", got.ProvisionState, got.LastError)
 	}
 }

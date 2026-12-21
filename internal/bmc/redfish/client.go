@@ -8,23 +8,135 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sarcastic-metal/sarcastic/internal/bmc"
 	"github.com/sarcastic-metal/sarcastic/internal/domain"
 )
 
-// Client is a focused, OEM-aware Redfish HTTP client with injectable Transport
-// for deterministic testing against recorded Dell iDRAC / sushy-tools fixtures.
+type transportKey struct {
+	verifyCA   bool
+	caCertPath string
+}
+
+// transportPool caches pooled *http.Transport instances per TLS configuration so
+// Redfish calls reuse keep-alive TCP/TLS connections rather than churning sockets
+// and exhausting conntrack/SNAT tables at 100-1,000+ BMCs.
+type transportPool struct {
+	mu         sync.Mutex
+	transports map[transportKey]*http.Transport
+}
+
+func newTransportPool() *transportPool {
+	return &transportPool{
+		transports: make(map[transportKey]*http.Transport),
+	}
+}
+
+func (p *transportPool) get(ep bmc.Endpoint, timeout time.Duration) (http.RoundTripper, error) {
+	key := transportKey{verifyCA: ep.VerifyCA, caCertPath: ep.CACertPath}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if tr, ok := p.transports[key]; ok {
+		return tr, nil
+	}
+
+	tlsCfg := &tls.Config{
+		InsecureSkipVerify: !ep.VerifyCA, //nolint:gosec // controlled by node driver_info.redfish_verify_ca
+	}
+	if ep.VerifyCA && ep.CACertPath != "" {
+		pemBytes, err := os.ReadFile(ep.CACertPath)
+		if err != nil {
+			return nil, fmt.Errorf("read redfish CA cert %q: %w", ep.CACertPath, err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return nil, fmt.Errorf("invalid PEM in redfish CA cert %q", ep.CACertPath)
+		}
+		tlsCfg.RootCAs = pool
+	}
+
+	tr := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSClientConfig:       tlsCfg,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: timeout,
+		MaxIdleConns:          256,
+		MaxIdleConnsPerHost:   4, // Respect Dell iDRAC per-BMC connection limits
+		IdleConnTimeout:       90 * time.Second,
+		ForceAttemptHTTP2:     false, // Many BMCs have buggy HTTP/2 framing
+	}
+	p.transports[key] = tr
+	return tr, nil
+}
+
+type sessionKey struct {
+	baseURL  string
+	username string
+}
+
+type cachedSession struct {
+	token      string
+	sessionURI string
+	basicOnly  bool
+	createdAt  time.Time
+}
+
+// sessionCache caches Redfish X-Auth-Token sessions per BMC so Dell iDRACs do not
+// re-run PAM/Basic Auth on every request.
+type sessionCache struct {
+	mu       sync.RWMutex
+	sessions map[sessionKey]*cachedSession
+}
+
+func newSessionCache() *sessionCache {
+	return &sessionCache{
+		sessions: make(map[sessionKey]*cachedSession),
+	}
+}
+
+func (sc *sessionCache) get(baseURL, username string) (*cachedSession, bool) {
+	sc.mu.RLock()
+	defer sc.mu.RUnlock()
+	s, ok := sc.sessions[sessionKey{baseURL: baseURL, username: username}]
+	if !ok {
+		return nil, false
+	}
+	cp := *s
+	return &cp, true
+}
+
+func (sc *sessionCache) set(baseURL, username string, s *cachedSession) {
+	sc.mu.Lock()
+	sc.sessions[sessionKey{baseURL: baseURL, username: username}] = s
+	sc.mu.Unlock()
+}
+
+func (sc *sessionCache) invalidate(baseURL, username string) {
+	sc.mu.Lock()
+	delete(sc.sessions, sessionKey{baseURL: baseURL, username: username})
+	sc.mu.Unlock()
+}
+
+// Client is an OEM-aware Redfish HTTP client with connection pooling,
+// X-Auth-Token session caching, and injectable Transport for fixture testing.
 type Client struct {
 	ep         bmc.Endpoint
 	baseURL    string
 	systemPath string
 	httpClient *http.Client
+	sessions   *sessionCache
 }
 
 // ParseEndpointAddress normalizes Metal3 BMO / Ironic Redfish addresses such as:
@@ -38,7 +150,6 @@ func ParseEndpointAddress(rawAddr, explicitSystemID string) (baseURL, systemPath
 		return "", "", domain.BadRequest("missing driver_info.redfish_address")
 	}
 
-	// Map Metal3 / Ironic scheme prefixes to http/https.
 	switch {
 	case strings.HasPrefix(addr, "redfish+http://"):
 		addr = "http://" + strings.TrimPrefix(addr, "redfish+http://")
@@ -80,34 +191,21 @@ func ParseEndpointAddress(rawAddr, explicitSystemID string) (baseURL, systemPath
 	return baseURL, systemPath, nil
 }
 
-func newClient(ep bmc.Endpoint, baseTransport http.RoundTripper, timeout time.Duration) (*Client, error) {
+func (d *Driver) newClient(ep bmc.Endpoint) (*Client, error) {
 	baseURL, systemPath, err := ParseEndpointAddress(ep.Address, ep.SystemID)
 	if err != nil {
 		return nil, err
 	}
+	timeout := d.timeout
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
 
-	tr := baseTransport
+	tr := d.transport
 	if tr == nil {
-		tlsCfg := &tls.Config{
-			InsecureSkipVerify: !ep.VerifyCA, //nolint:gosec // controlled by node driver_info.redfish_verify_ca
-		}
-		if ep.VerifyCA && ep.CACertPath != "" {
-			pemBytes, err := os.ReadFile(ep.CACertPath)
-			if err != nil {
-				return nil, fmt.Errorf("read redfish CA cert %q: %w", ep.CACertPath, err)
-			}
-			pool := x509.NewCertPool()
-			if !pool.AppendCertsFromPEM(pemBytes) {
-				return nil, fmt.Errorf("invalid PEM in redfish CA cert %q", ep.CACertPath)
-			}
-			tlsCfg.RootCAs = pool
-		}
-		tr = &http.Transport{
-			TLSClientConfig:       tlsCfg,
-			ResponseHeaderTimeout: timeout,
+		tr, err = d.pool.get(ep, timeout)
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -119,10 +217,67 @@ func newClient(ep bmc.Endpoint, baseTransport http.RoundTripper, timeout time.Du
 			Transport: tr,
 			Timeout:   timeout,
 		},
+		sessions: d.sessions,
 	}, nil
 }
 
+// ensureSession obtains or reuses a Redfish X-Auth-Token session when credentials are present.
+// If the BMC does not support SessionService (404/405/501), it caches basicOnly=true and falls
+// back cleanly to HTTP Basic Auth.
+func (c *Client) ensureSession(ctx context.Context) (token string, useBasic bool) {
+	if c.ep.Username == "" || c.sessions == nil {
+		return "", c.ep.Username != ""
+	}
+	if s, ok := c.sessions.get(c.baseURL, c.ep.Username); ok {
+		if s.basicOnly {
+			return "", true
+		}
+		if s.token != "" {
+			return s.token, false
+		}
+	}
+
+	bodyBytes, _ := json.Marshal(map[string]string{
+		"UserName": c.ep.Username,
+		"Password": c.ep.Password,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/redfish/v1/SessionService/Sessions", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return "", true
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("OData-Version", "4.0")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return "", true
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if tok := strings.TrimSpace(resp.Header.Get("X-Auth-Token")); tok != "" {
+			c.sessions.set(c.baseURL, c.ep.Username, &cachedSession{
+				token:      tok,
+				sessionURI: resp.Header.Get("Location"),
+				createdAt:  time.Now(),
+			})
+			return tok, false
+		}
+	}
+
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+		c.sessions.set(c.baseURL, c.ep.Username, &cachedSession{basicOnly: true, createdAt: time.Now()})
+	}
+	return "", true
+}
+
 func (c *Client) do(ctx context.Context, method, path string, body any, headers map[string]string, out any) (http.Header, int, error) {
+	return c.doAttempt(ctx, method, path, body, headers, out, true)
+}
+
+func (c *Client) doAttempt(ctx context.Context, method, path string, body any, headers map[string]string, out any, allowReauth bool) (http.Header, int, error) {
 	target := path
 	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
 		if !strings.HasPrefix(target, "/") {
@@ -131,13 +286,18 @@ func (c *Client) do(ctx context.Context, method, path string, body any, headers 
 		target = c.baseURL + target
 	}
 
-	var reader io.Reader
+	var rawBody []byte
 	if body != nil {
-		b, err := json.Marshal(body)
+		var err error
+		rawBody, err = json.Marshal(body)
 		if err != nil {
 			return nil, 0, err
 		}
-		reader = bytes.NewReader(b)
+	}
+
+	var reader io.Reader
+	if rawBody != nil {
+		reader = bytes.NewReader(rawBody)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, target, reader)
@@ -146,10 +306,14 @@ func (c *Client) do(ctx context.Context, method, path string, body any, headers 
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("OData-Version", "4.0")
-	if body != nil {
+	if rawBody != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.ep.Username != "" {
+
+	token, useBasic := c.ensureSession(ctx)
+	if token != "" {
+		req.Header.Set("X-Auth-Token", token)
+	} else if useBasic {
 		req.SetBasicAuth(c.ep.Username, c.ep.Password)
 	}
 	for k, v := range headers {
@@ -165,6 +329,12 @@ func (c *Client) do(ctx context.Context, method, path string, body any, headers 
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return resp.Header, resp.StatusCode, err
+	}
+
+	// If a cached X-Auth-Token expired on the BMC (401), invalidate and re-authenticate once.
+	if resp.StatusCode == http.StatusUnauthorized && token != "" && allowReauth && c.sessions != nil {
+		c.sessions.invalidate(c.baseURL, c.ep.Username)
+		return c.doAttempt(ctx, method, path, body, headers, out, false)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

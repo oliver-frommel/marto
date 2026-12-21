@@ -8,13 +8,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sarcastic-metal/sarcastic/internal/bmc"
 	"github.com/sarcastic-metal/sarcastic/internal/bmc/redfish"
 	"github.com/sarcastic-metal/sarcastic/internal/domain"
 )
 
-// fakeIDRAC simulates a Dell PowerEdge iDRAC9 Redfish API in-memory.
+// fakeIDRAC simulates a Dell PowerEdge iDRAC9 Redfish API in-memory,
+// including session tokens, lying-BMC fault injection, and Manager.Reset.
 type fakeIDRAC struct {
 	mu           sync.Mutex
 	powerState   string
@@ -30,15 +32,26 @@ type fakeIDRAC struct {
 	pendingBIOS  map[string]any
 	jobs         map[string]map[string]any
 	volumes      []string
+
+	// Session & fault-injection controls
+	supportSessions      bool
+	sessionToken         string
+	sessionCreates       int
+	expireTokenOnce      bool
+	ignoreInsertCount    int
+	ignoreBootPatchCount int
+	ignoreGracefulOff    bool
+	bmcResetCount        int
 }
 
 func newFakeIDRAC() *fakeIDRAC {
 	return &fakeIDRAC{
-		powerState:   "Off",
-		healthRollup: "OK",
-		bootTarget:   "Hdd",
-		bootEnabled:  "Once",
-		bootMode:     "UEFI",
+		powerState:      "Off",
+		healthRollup:    "OK",
+		bootTarget:      "Hdd",
+		bootEnabled:     "Once",
+		bootMode:        "UEFI",
+		supportSessions: true,
 		bios: map[string]any{
 			"BootMode":           "Uefi",
 			"ProcVirtualization": "Enabled",
@@ -66,6 +79,29 @@ func (f *fakeIDRAC) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch {
+	case r.Method == http.MethodPost && r.URL.Path == "/redfish/v1/SessionService/Sessions":
+		if !f.supportSessions {
+			w.WriteHeader(404)
+			return
+		}
+		f.sessionCreates++
+		f.sessionToken = "idrac-tok-" + string(rune('0'+f.sessionCreates))
+		w.Header().Set("X-Auth-Token", f.sessionToken)
+		w.Header().Set("Location", "/redfish/v1/SessionService/Sessions/1")
+		w.WriteHeader(201)
+		return
+
+	case f.supportSessions && f.expireTokenOnce && r.Header.Get("X-Auth-Token") != "":
+		f.expireTokenOnce = false
+		w.WriteHeader(401)
+		return
+
+	case r.Method == http.MethodPost && r.URL.Path == "/redfish/v1/Managers/iDRAC.Embedded.1/Actions/Manager.Reset":
+		f.bmcResetCount++
+		f.ignoreInsertCount = 0 // BMC reset unwedges stuck virtual media
+		w.WriteHeader(204)
+		return
+
 	case r.Method == http.MethodGet && r.URL.Path == "/redfish/v1/Systems":
 		writeJSON(200, map[string]any{"Members": []map[string]string{{"@odata.id": "/redfish/v1/Systems/System.Embedded.1"}}})
 
@@ -89,6 +125,11 @@ func (f *fakeIDRAC) serve(w http.ResponseWriter, r *http.Request) {
 		})
 
 	case r.Method == http.MethodPatch && r.URL.Path == "/redfish/v1/Systems/System.Embedded.1":
+		if f.ignoreBootPatchCount > 0 {
+			f.ignoreBootPatchCount--
+			w.WriteHeader(204) // Lying BMC: says 204 without applying!
+			return
+		}
 		var body struct {
 			Boot map[string]string `json:"Boot"`
 		}
@@ -112,7 +153,11 @@ func (f *fakeIDRAC) serve(w http.ResponseWriter, r *http.Request) {
 		switch body.ResetType {
 		case "On", "ForceRestart", "GracefulRestart":
 			f.powerState = "On"
-		case "ForceOff", "GracefulShutdown":
+		case "GracefulShutdown":
+			if !f.ignoreGracefulOff {
+				f.powerState = "Off"
+			}
+		case "ForceOff":
 			f.powerState = "Off"
 		}
 		w.WriteHeader(204)
@@ -144,6 +189,11 @@ func (f *fakeIDRAC) serve(w http.ResponseWriter, r *http.Request) {
 		})
 
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/VirtualMedia.InsertMedia"):
+		if f.ignoreInsertCount > 0 {
+			f.ignoreInsertCount--
+			w.WriteHeader(204) // Lying BMC: says 204 while leaving Inserted=false!
+			return
+		}
 		var body struct {
 			Image    string `json:"Image"`
 			Inserted bool   `json:"Inserted"`
@@ -378,5 +428,87 @@ func TestDellIDRACRedfishDriverEndToEnd(t *testing.T) {
 	})
 	if err != nil || raidJob.ID == "" {
 		t.Fatalf("ApplyRAIDConfig = %+v, err=%v", raidJob, err)
+	}
+
+	// Verify Redfish X-Auth-Token session was created ONCE and reused across all calls!
+	if idracBMC.sessionCreates != 1 {
+		t.Fatalf("expected 1 cached Redfish session across all calls, got %d", idracBMC.sessionCreates)
+	}
+}
+
+func TestSessionReauthAndLyingBMCRecovery(t *testing.T) {
+	ctx := context.Background()
+	idracBMC := newFakeIDRAC()
+	idracBMC.powerState = "On"
+	idracBMC.expireTokenOnce = true      // Force 401 token expiry -> auto re-auth
+	idracBMC.ignoreBootPatchCount = 1    // First PATCH silently dropped -> verify catches & retries
+	idracBMC.ignoreInsertCount = 2       // First 2 InsertMedia silently dropped -> triggers Dell Manager.Reset -> attempt 3 succeeds!
+	idracBMC.ignoreGracefulOff = true    // Host ignores ACPI GracefulShutdown -> escalates to ForceOff
+
+	drv := redfish.New(
+		redfish.WithTransport(idracBMC),
+		redfish.WithVerifyPolicy(3, time.Millisecond),
+		redfish.WithBMCResetWait(time.Millisecond),
+	)
+	ep := bmc.Endpoint{
+		Address:    "idrac-redfish://10.0.0.10/redfish/v1/Systems/System.Embedded.1",
+		Username:   "root",
+		Password:   "calvin",
+		VendorHint: "idrac-redfish",
+	}
+
+	// 1. 401 session expiry triggers transparent re-authentication
+	if _, err := drv.GetPowerState(ctx, ep); err != nil {
+		t.Fatalf("GetPowerState with token refresh: %v", err)
+	}
+	if idracBMC.sessionCreates != 2 {
+		t.Fatalf("expected 2 session creates (initial + re-auth after 401), got %d", idracBMC.sessionCreates)
+	}
+
+	// 2. Lying BMC drops first boot override -> read-back verify retries and succeeds
+	if err := drv.SetBootDevice(ctx, ep, bmc.BootConfig{Device: "cdrom", Mode: "uefi"}); err != nil {
+		t.Fatalf("SetBootDevice recovery: %v", err)
+	}
+	if idracBMC.bootTarget != "Cd" {
+		t.Fatalf("expected bootTarget=Cd after retry, got %q", idracBMC.bootTarget)
+	}
+
+	// 3. Wedged iDRAC virtual media -> read-back verify triggers Manager.Reset -> attempt 3 mounts!
+	if err := drv.AttachVirtualMedia(ctx, ep, "cdrom", "https://media.local/ipa.iso"); err != nil {
+		t.Fatalf("AttachVirtualMedia with iDRAC Manager.Reset recovery: %v", err)
+	}
+	if idracBMC.bmcResetCount != 1 || !idracBMC.cdInserted {
+		t.Fatalf("expected 1 Manager.Reset and mounted CD, got resets=%d inserted=%v", idracBMC.bmcResetCount, idracBMC.cdInserted)
+	}
+
+	// 4. Ignored soft power off escalates automatically to ForceOff
+	if err := drv.SetPowerState(ctx, ep, "soft power off"); err != nil {
+		t.Fatalf("SetPowerState(soft power off) escalation: %v", err)
+	}
+	if idracBMC.powerState != "Off" {
+		t.Fatalf("expected powerState=Off after ForceOff escalation, got %q", idracBMC.powerState)
+	}
+}
+
+func TestSessionFallbackToBasicAuth(t *testing.T) {
+	ctx := context.Background()
+	idracBMC := newFakeIDRAC()
+	idracBMC.supportSessions = false // BMC returns 404 on SessionService/Sessions
+
+	drv := redfish.New(
+		redfish.WithTransport(idracBMC),
+		redfish.WithVerifyPolicy(2, time.Millisecond),
+	)
+	ep := bmc.Endpoint{
+		Address:  "redfish://10.0.0.12/redfish/v1/Systems/System.Embedded.1",
+		Username: "admin",
+		Password: "password",
+	}
+
+	if err := drv.Validate(ctx, ep); err != nil {
+		t.Fatalf("Validate with Basic Auth fallback: %v", err)
+	}
+	if _, err := drv.GetHealth(ctx, ep); err != nil {
+		t.Fatalf("GetHealth with Basic Auth fallback: %v", err)
 	}
 }
