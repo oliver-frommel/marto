@@ -17,9 +17,10 @@ type Faults struct {
 	IgnoreGracefulOff    bool // Ignore ACPI GracefulShutdown (forces ForceOff escalation)
 }
 
-// Simulator is a realistic standalone Dell PowerEdge R650 (iDRAC9) Redfish emulator.
-// It implements http.Handler so it can run both as a standalone server (cmd/idrac-sim)
-// for Metal3 BMO/kind testing and in-memory for zero-socket Go e2e tests.
+// Simulator is a lightweight contract and fault-injection stub covering the
+// subset of Dell PowerEdge (iDRAC9) Redfish endpoints exercised by marto.
+// It is NOT a full iDRAC firmware emulator; for real VM boot tests pair marto
+// with OpenStack sushy-tools + QEMU or recorded DMTF/Dell Redfish fixtures.
 type Simulator struct {
 	mu           sync.Mutex
 	model        string
@@ -57,6 +58,7 @@ type lcJob struct {
 // Stats tracks simulator activity for test assertions and observability.
 type Stats struct {
 	SessionCreates int
+	SessionDeletes int
 	BMCResets      int
 	JobsCreated    int
 	JobsCompleted  int
@@ -134,6 +136,16 @@ func (s *Simulator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Auth-Token", tok)
 		w.Header().Set("Location", fmt.Sprintf("/redfish/v1/SessionService/Sessions/%d", s.sessionSeq))
 		writeJSON(201, map[string]any{"Id": fmt.Sprintf("%d", s.sessionSeq)})
+
+	case r.Method == http.MethodDelete && strings.HasPrefix(p, "/redfish/v1/SessionService/Sessions/"):
+		s.stats.SessionDeletes++
+		if tok := r.Header.Get("X-Auth-Token"); tok != "" {
+			delete(s.sessions, tok)
+		}
+		w.WriteHeader(204)
+
+	case r.Method == http.MethodPost && p == "/redfish/v1/Managers/iDRAC.Embedded.1/Oem/Dell/DellLCService/Actions/DellLCService.GetRemoteServicesAPIStatus":
+		writeJSON(200, map[string]string{"LCStatus": "Ready", "Status": "Ready"})
 
 	case r.Method == http.MethodGet && p == "/redfish/v1/Systems":
 		writeJSON(200, map[string]any{

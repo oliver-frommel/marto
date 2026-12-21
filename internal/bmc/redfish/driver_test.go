@@ -37,6 +37,8 @@ type fakeIDRAC struct {
 	supportSessions      bool
 	sessionToken         string
 	sessionCreates       int
+	sessionDeletes       int
+	lcBusyCount          int
 	expireTokenOnce      bool
 	ignoreInsertCount    int
 	ignoreBootPatchCount int
@@ -100,6 +102,20 @@ func (f *fakeIDRAC) serve(w http.ResponseWriter, r *http.Request) {
 		f.bmcResetCount++
 		f.ignoreInsertCount = 0 // BMC reset unwedges stuck virtual media
 		w.WriteHeader(204)
+		return
+
+	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/redfish/v1/SessionService/Sessions/"):
+		f.sessionDeletes++
+		w.WriteHeader(204)
+		return
+
+	case r.Method == http.MethodPost && r.URL.Path == "/redfish/v1/Managers/iDRAC.Embedded.1/Oem/Dell/DellLCService/Actions/DellLCService.GetRemoteServicesAPIStatus":
+		if f.lcBusyCount > 0 {
+			f.lcBusyCount--
+			writeJSON(200, map[string]string{"LCStatus": "Busy", "Status": "NotReady"})
+			return
+		}
+		writeJSON(200, map[string]string{"LCStatus": "Ready", "Status": "Ready"})
 		return
 
 	case r.Method == http.MethodGet && r.URL.Path == "/redfish/v1/Systems":
@@ -291,6 +307,7 @@ func (f *fakeIDRAC) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSON(200, map[string]any{
 			"Members": []map[string]string{
 				{"@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/Installed-159-2.18.0"},
+				{"@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/Previous-159-2.17.0"},
 				{"@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/Installed-25227-7.10.50.00"},
 			},
 		})
@@ -345,7 +362,11 @@ func TestParseEndpointAddress(t *testing.T) {
 func TestDellIDRACRedfishDriverEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	idracBMC := newFakeIDRAC()
-	drv := redfish.New(redfish.WithTransport(idracBMC))
+	idracBMC.lcBusyCount = 1 // Exercise DellLCService.GetRemoteServicesAPIStatus readiness wait!
+	drv := redfish.New(
+		redfish.WithTransport(idracBMC),
+		redfish.WithVerifyPolicy(3, time.Millisecond),
+	)
 	ep := bmc.Endpoint{
 		Address:    "idrac-redfish://10.0.0.10/redfish/v1/Systems/System.Embedded.1",
 		Username:   "root",
@@ -433,6 +454,14 @@ func TestDellIDRACRedfishDriverEndToEnd(t *testing.T) {
 	// Verify Redfish X-Auth-Token session was created ONCE and reused across all calls!
 	if idracBMC.sessionCreates != 1 {
 		t.Fatalf("expected 1 cached Redfish session across all calls, got %d", idracBMC.sessionCreates)
+	}
+
+	// Verify Driver.Close gracefully logs out cached sessions (prevents iDRAC session leaks!)
+	if err := drv.Close(ctx); err != nil {
+		t.Fatalf("drv.Close: %v", err)
+	}
+	if idracBMC.sessionDeletes != 1 {
+		t.Fatalf("expected 1 session DELETE on Close, got %d", idracBMC.sessionDeletes)
 	}
 }
 

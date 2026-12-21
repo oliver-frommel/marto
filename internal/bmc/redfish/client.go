@@ -129,6 +129,31 @@ func (sc *sessionCache) invalidate(baseURL, username string) {
 	sc.mu.Unlock()
 }
 
+func (sc *sessionCache) drainAll() []struct {
+	baseURL    string
+	sessionURI string
+	token      string
+} {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	out := make([]struct {
+		baseURL    string
+		sessionURI string
+		token      string
+	}, 0, len(sc.sessions))
+	for k, v := range sc.sessions {
+		if v.token != "" && v.sessionURI != "" {
+			out = append(out, struct {
+				baseURL    string
+				sessionURI string
+				token      string
+			}{baseURL: k.baseURL, sessionURI: v.sessionURI, token: v.token})
+		}
+	}
+	clear(sc.sessions)
+	return out
+}
+
 // Client is an OEM-aware Redfish HTTP client with connection pooling,
 // X-Auth-Token session caching, and injectable Transport for fixture testing.
 type Client struct {

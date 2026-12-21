@@ -1,0 +1,32 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: dell-sim-bmc-secret
+  namespace: baremetal-operator-system
+type: Opaque
+stringData:
+  username: root
+  password: calvin
+---
+apiVersion: metal3.io/v1alpha1
+kind: BareMetalHost
+metadata:
+  name: dell-sim-01
+  namespace: baremetal-operator-system
+spec:
+  online: true
+  bootMACAddress: aa:bb:cc:dd:ee:10
+  automatedCleaningMode: disabled
+  bmc:
+    address: idrac-redfish+http://host.docker.internal:8443/redfish/v1/Systems/System.Embedded.1
+    credentialsName: dell-sim-bmc-secret
+    disableCertificateVerification: true
+---
+apiVersion: metal3.io/v1alpha1
+kind: HostFirmwareSettings
+metadata:
+  name: dell-sim-01
+  namespace: baremetal-operator-system
+spec:
+  settings:
+    ProcVirtualization: Enabled

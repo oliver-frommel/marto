@@ -74,10 +74,14 @@ func runServer() {
 	}
 	defer st.Close()
 
-	var drv bmc.Driver
+	var (
+		drv      bmc.Driver
+		rfDriver *redfish.Driver
+	)
 	switch *bmcDriver {
 	case "redfish":
-		drv = redfish.New()
+		rfDriver = redfish.New()
+		drv = rfDriver
 	case "mock":
 		drv = mock.New()
 	default:
@@ -178,6 +182,11 @@ func runServer() {
 		}
 	}
 	eng.Wait()
+	if rfDriver != nil {
+		if err := rfDriver.Close(shutdownCtx); err != nil {
+			logger.Error("redfish session cleanup failed", "err", err)
+		}
+	}
 }
 
 func runMigrateFromIronic(args []string) {

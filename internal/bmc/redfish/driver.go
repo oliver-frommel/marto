@@ -121,6 +121,41 @@ func (d *Driver) Validate(ctx context.Context, ep bmc.Endpoint) error {
 	return err
 }
 
+// Close gracefully logs out all cached Redfish sessions (DELETE /SessionService/Sessions/{id})
+// and closes idle pooled connections so Dell iDRAC session tables are never leaked across restarts.
+func (d *Driver) Close(ctx context.Context) error {
+	if d.sessions != nil {
+		tr := d.transport
+		if tr == nil {
+			tr, _ = d.pool.get(bmc.Endpoint{VerifyCA: false}, 5*time.Second)
+		}
+		httpCli := &http.Client{Transport: tr, Timeout: 5 * time.Second}
+		for _, s := range d.sessions.drainAll() {
+			target := s.sessionURI
+			if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
+				target = s.baseURL + target
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodDelete, target, nil)
+			if err != nil {
+				continue
+			}
+			req.Header.Set("X-Auth-Token", s.token)
+			resp, err := httpCli.Do(req)
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+		}
+	}
+	if d.pool != nil {
+		d.pool.mu.Lock()
+		for _, tr := range d.pool.transports {
+			tr.CloseIdleConnections()
+		}
+		d.pool.mu.Unlock()
+	}
+	return nil
+}
+
 // ResetBMC triggers a graceful BMC restart (/Managers/{id}/Actions/Manager.Reset)
 // used by SKU recovery branches when a Dell iDRAC virtual media or LC job queue wedges.
 func (d *Driver) ResetBMC(ctx context.Context, ep bmc.Endpoint) error {
@@ -731,6 +766,12 @@ func (d *Driver) GetFirmwareComponents(ctx context.Context, ep bmc.Endpoint) ([]
 	now := time.Now().UTC()
 	out := make([]domain.FirmwareComponent, 0, len(col.Members))
 	for _, m := range col.Members {
+		// Real Dell iDRAC FirmwareInventory includes Previous-* and Available-* rollback
+		// entries alongside Installed-* entries; skip non-installed rollback records.
+		baseID := path.Base(m.ODataID)
+		if strings.HasPrefix(baseID, "Previous-") || strings.HasPrefix(baseID, "Available-") {
+			continue
+		}
 		var inv redfishSoftwareInv
 		if _, err := c.get(ctx, m.ODataID, &inv); err != nil {
 			continue
@@ -858,6 +899,9 @@ func (d *Driver) createIDRACConfigJob(ctx context.Context, c *Client, sys *redfi
 	if err != nil {
 		return nil, err
 	}
+	// Wait briefly if Dell Lifecycle Controller reports busy/not-ready (prevents SYS051).
+	d.waitForIDRACLCReady(ctx, c, mgrPath)
+
 	jobsPath := mgrPath + "/Jobs"
 	d.clearStaleIDRACJobs(ctx, c, jobsPath)
 
@@ -875,6 +919,31 @@ func (d *Driver) createIDRACConfigJob(ctx context.Context, c *Client, sys *redfi
 		State:      string(idrac.JobScheduled),
 		RebootNeed: true,
 	}, nil
+}
+
+// waitForIDRACLCReady polls Dell's Oem.Dell.DellLCService.GetRemoteServicesAPIStatus
+// until LCStatus=="Ready". Silently returns if the OEM action is absent (404).
+func (d *Driver) waitForIDRACLCReady(ctx context.Context, c *Client, mgrPath string) {
+	actionPath := mgrPath + "/Oem/Dell/DellLCService/Actions/DellLCService.GetRemoteServicesAPIStatus"
+	for attempt := 0; attempt < d.verifyRetries; attempt++ {
+		var resp struct {
+			LCStatus string `json:"LCStatus"`
+			Status   string `json:"Status"`
+		}
+		_, code, err := c.post(ctx, actionPath, map[string]any{}, &resp)
+		if err != nil {
+			if code == http.StatusNotFound || code == http.StatusMethodNotAllowed {
+				return
+			}
+		} else if strings.EqualFold(resp.LCStatus, "Ready") || strings.EqualFold(resp.Status, "Ready") {
+			return
+		}
+		if attempt+1 < d.verifyRetries {
+			if err := sleepContext(ctx, d.verifyInterval); err != nil {
+				return
+			}
+		}
+	}
 }
 
 func (d *Driver) clearStaleIDRACJobs(ctx context.Context, c *Client, jobsPath string) {
