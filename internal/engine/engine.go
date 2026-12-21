@@ -33,6 +33,7 @@ type Engine struct {
 	media           media.Service
 	agent           agent.Client
 	agentCfg        AgentConfig
+	dispatcher      Dispatcher
 	jobPollInterval time.Duration
 	metrics         *telemetry.Metrics
 	logger          *slog.Logger
@@ -43,6 +44,11 @@ type Engine struct {
 	tasksMu     sync.Mutex
 	activeTasks map[string]context.CancelFunc
 	wg          sync.WaitGroup
+}
+
+// SetDispatcher attaches a durable workflow dispatcher (e.g., River on SQLite/Postgres).
+func (e *Engine) SetDispatcher(d Dispatcher) {
+	e.dispatcher = d
 }
 
 // SetJobPollInterval configures how frequently Redfish/iDRAC async jobs are polled.
@@ -244,9 +250,12 @@ func (e *Engine) ChangeProvisionState(ctx context.Context, ident string, req Pro
 		"transition", domain.FormatStateTransition(from, req.Target, tr),
 	)
 
-	// Abort cancels any active background task for this node immediately.
+	// Abort cancels any active background task (or durable River job) immediately.
 	if req.Target == domain.VerbAbort {
 		e.cancelActiveTask(node.UUID)
+		if e.dispatcher != nil {
+			_ = e.dispatcher.CancelNode(ctx, node.UUID)
+		}
 		return nil
 	}
 
@@ -255,7 +264,16 @@ func (e *Engine) ChangeProvisionState(ctx context.Context, ident string, req Pro
 		return nil
 	}
 
-	// Launch asynchronous worker to drive transitional state -> target state.
+	if e.dispatcher != nil {
+		return e.dispatcher.EnqueueProvision(ctx, ProvisionTask{
+			NodeUUID:    node.UUID,
+			Verb:        req.Target,
+			NextState:   tr.NextState,
+			TargetState: tr.TargetState,
+		})
+	}
+
+	// Fallback in-process asynchronous worker when no durable dispatcher is configured.
 	taskCtx, cancel := context.WithCancel(context.Background())
 	e.registerActiveTask(node.UUID, cancel)
 	nodeUUID := node.UUID
@@ -265,7 +283,7 @@ func (e *Engine) ChangeProvisionState(ctx context.Context, ident string, req Pro
 	go func() {
 		defer e.wg.Done()
 		defer e.clearActiveTask(nodeUUID, cancel)
-		e.runProvisionTask(taskCtx, nodeUUID, verb, tr)
+		e.RunProvisionTask(taskCtx, nodeUUID, verb, tr)
 	}()
 
 	return nil
@@ -296,7 +314,9 @@ func (e *Engine) clearActiveTask(uuid string, cancel context.CancelFunc) {
 	e.tasksMu.Unlock()
 }
 
-func (e *Engine) runProvisionTask(ctx context.Context, nodeUUID string, verb domain.ProvisionVerb, tr domain.Transition) {
+// RunProvisionTask executes a single provisioning transition (invoked by River
+// workers or the in-process goroutine fallback).
+func (e *Engine) RunProvisionTask(ctx context.Context, nodeUUID string, verb domain.ProvisionVerb, tr domain.Transition) {
 	unlock := e.lockNode(nodeUUID)
 	defer unlock()
 
@@ -667,39 +687,62 @@ func (e *Engine) StartPowerSync(ctx context.Context, interval time.Duration) {
 	}()
 }
 
-// SyncAllNodes refreshes power_state and health for all non-maintenance nodes.
+// SyncAllNodes refreshes power_state and health for due non-maintenance nodes.
+// On PostgreSQL (store.SyncClaimer), nodes are claimed in shards via FOR UPDATE SKIP LOCKED
+// and polled concurrently across a bounded worker pool for 100-1,000+ BMC scale.
 func (e *Engine) SyncAllNodes(ctx context.Context) {
-	maint := false
-	nodes, err := e.store.ListNodes(ctx, store.NodeFilter{Maintenance: &maint})
+	var (
+		nodes []*domain.Node
+		err   error
+	)
+	if claimer, ok := e.store.(store.SyncClaimer); ok {
+		nodes, err = claimer.ClaimNodesForPowerSync(ctx, 50, 60*time.Second)
+	} else {
+		maint := false
+		nodes, err = e.store.ListNodes(ctx, store.NodeFilter{Maintenance: &maint})
+	}
 	if err != nil {
-		e.logger.Error("power sync failed to list nodes", "err", err)
+		e.logger.Error("power sync failed to fetch nodes", "err", err)
 		return
 	}
+
+	const maxWorkers = 16
+	sem := make(chan struct{}, maxWorkers)
+	var wg sync.WaitGroup
+
 	for _, n := range nodes {
 		if n.ProvisionState == domain.StateEnroll {
 			continue
 		}
-		unlock := e.lockNode(n.UUID)
-		current, err := e.store.GetNode(ctx, n.UUID)
-		if err != nil {
-			unlock()
-			continue
-		}
-		ep := EndpointFromNode(current)
-		changed := false
-		if ps, err := e.driver.GetPowerState(ctx, ep); err == nil && ps != current.PowerState {
-			current.PowerState = ps
-			changed = true
-		}
-		if h, err := e.driver.GetHealth(ctx, ep); err == nil && h != current.Health {
-			current.Health = h
-			changed = true
-		}
-		if changed {
-			now := time.Now().UTC()
-			current.UpdatedAt = &now
-			_ = e.store.UpdateNode(ctx, current)
-		}
-		unlock()
+		wg.Add(1)
+		sem <- struct{}{}
+		nodeID := n.UUID
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+
+			unlock := e.lockNode(nodeID)
+			defer unlock()
+			current, err := e.store.GetNode(ctx, nodeID)
+			if err != nil {
+				return
+			}
+			ep := EndpointFromNode(current)
+			changed := false
+			if ps, err := e.driver.GetPowerState(ctx, ep); err == nil && ps != current.PowerState {
+				current.PowerState = ps
+				changed = true
+			}
+			if h, err := e.driver.GetHealth(ctx, ep); err == nil && h != current.Health {
+				current.Health = h
+				changed = true
+			}
+			if changed {
+				now := time.Now().UTC()
+				current.UpdatedAt = &now
+				_ = e.store.UpdateNode(ctx, current)
+			}
+		}()
 	}
+	wg.Wait()
 }

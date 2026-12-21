@@ -14,7 +14,10 @@ A single-binary Go drop-in replacement for OpenStack Ironic tailored for [Metal3
 
 ```bash
 make all
-./bin/sarcastic --listen :6385 --db sarcastic.db
+# Single-node SQLite + River durable workflows:
+./bin/sarcastic --listen :6385 --db sqlite://sarcastic.db
+# Multi-replica HA PostgreSQL + River durable workflows:
+./bin/sarcastic --listen :6385 --db postgres://sarcastic:secret@pg-rw:5432/sarcastic
 ```
 
 Key endpoints:
@@ -27,9 +30,10 @@ Key endpoints:
 
 - `cmd/sarcastic` — Single binary entrypoint (`--listen`, `--db`, `--basic-auth-user/pass`, `--power-sync-interval`), structured JSON logging (`slog`), graceful shutdown.
 - `internal/domain` — Bare-metal domain models and Ironic provision state machine (`fsm.go`).
-- `internal/engine` — Core node FSM orchestrator, per-node locking, async task runner with abort cancellation, and periodic power/health sync.
+- `internal/engine` — Core node FSM orchestrator, per-node locking, swappable `Dispatcher` seam, sharded concurrent power/health sync, and BIOS/Firmware/RAID step orchestration.
+- `internal/workflow` — Swappable River durable workflow engine (`riversqlite` for SQLite, `riverdatabasesql` for PostgreSQL HA) with automatic schema migrations, per-node uniqueness, and job cancellation.
 - `internal/api/ironic` — Ironic v1 REST adapter, microversion negotiation, Basic Auth, RFC 6902 JSON Patch, and WSME/Pecan `error_message` envelopes.
-- `internal/store` — Storage interface with pure-Go SQLite WAL (`internal/store/sqlite`) and ephemeral in-memory (`internal/store/memory`) implementations.
+- `internal/store` — Storage interface (`store.Store` / `store.SQLBacked` / `store.SyncClaimer`) with pure-Go SQLite WAL (`internal/store/sqlite`), PostgreSQL HA (`internal/store/postgres` via `pgx/v5`), and ephemeral in-memory (`internal/store/memory`) implementations.
 - `internal/bmc` — BMC driver interface, deterministic mock driver (`internal/bmc/mock`), and Dell iDRAC Redfish quirks (`internal/bmc/redfish/idrac`).
 - `internal/agent` — Ramdisk agent client interface decoupling IPA from a future native Go agent.
 - `internal/media` — Virtual media HTTPS serving, image cache, ISO9660 configdrive, and dynamic IPA boot ISO interfaces.

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,15 +21,17 @@ import (
 	"github.com/sarcastic-metal/sarcastic/internal/media"
 	"github.com/sarcastic-metal/sarcastic/internal/store"
 	"github.com/sarcastic-metal/sarcastic/internal/store/memory"
+	"github.com/sarcastic-metal/sarcastic/internal/store/postgres"
 	"github.com/sarcastic-metal/sarcastic/internal/store/sqlite"
 	"github.com/sarcastic-metal/sarcastic/internal/telemetry"
+	"github.com/sarcastic-metal/sarcastic/internal/workflow"
 )
 
 func main() {
 	var (
 		listenAddr       = flag.String("listen", envOrDefault("SARCASTIC_LISTEN", ":6385"), "HTTP(S) listen address")
 		apiURL           = flag.String("api-url", envOrDefault("SARCASTIC_API_URL", "http://localhost:6385"), "Externally reachable sarcastic API URL for IPA callbacks")
-		dbPath           = flag.String("db", envOrDefault("SARCASTIC_DB", "sarcastic.db"), "SQLite DB path (or 'memory' for ephemeral store)")
+		dbDSN            = flag.String("db", envOrDefault("SARCASTIC_DB", "sarcastic.db"), "Database DSN: 'sqlite:///path' / file path, 'postgres://...', or 'memory'")
 		bmcDriver        = flag.String("bmc-driver", envOrDefault("SARCASTIC_BMC_DRIVER", "redfish"), "BMC driver: 'redfish' (default, includes Dell iDRAC) or 'mock'")
 		mediaDir         = flag.String("media-dir", envOrDefault("SARCASTIC_MEDIA_DIR", "./data/media"), "Directory for cached images and per-node virtual media ISOs")
 		mediaBaseURL     = flag.String("media-base-url", envOrDefault("SARCASTIC_MEDIA_BASE_URL", "http://localhost:6385/media"), "Externally reachable base URL for BMC virtual media mounts")
@@ -44,19 +47,13 @@ func main() {
 	flag.Parse()
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
-	var (
-		st  store.Store
-		err error
-	)
-	if *dbPath == "memory" {
-		st = memory.New()
-	} else {
-		st, err = sqlite.Open(*dbPath)
-		if err != nil {
-			logger.Error("failed to open sqlite store", "db", *dbPath, "err", err)
-			os.Exit(1)
-		}
+	st, err := openStore(ctx, *dbDSN)
+	if err != nil {
+		logger.Error("failed to initialize database store", "db", *dbDSN, "err", err)
+		os.Exit(1)
 	}
 	defer st.Close()
 
@@ -90,6 +87,27 @@ func main() {
 		HeartbeatTimeout: *heartbeatTimeout,
 	})
 
+	// When backed by SQLite or PostgreSQL, attach River durable workflows automatically!
+	var riverDisp *workflow.RiverDispatcher
+	if sqlStore, ok := st.(store.SQLBacked); ok {
+		riverDisp, err = workflow.NewRiverDispatcher(sqlStore, eng, workflow.RiverConfig{
+			PowerSyncInterval: *syncInterval,
+			Logger:            logger,
+		})
+		if err != nil {
+			logger.Error("failed to initialize River workflow engine", "dialect", sqlStore.Dialect(), "err", err)
+			os.Exit(1)
+		}
+		if err := riverDisp.Start(ctx); err != nil {
+			logger.Error("failed to start River workflow engine", "dialect", sqlStore.Dialect(), "err", err)
+			os.Exit(1)
+		}
+		eng.SetDispatcher(riverDisp)
+		logger.Info("durable River workflow engine started", "dialect", sqlStore.Dialect())
+	} else {
+		eng.StartPowerSync(ctx, *syncInterval)
+	}
+
 	apiServer := ironic.NewServer(st, eng, ironic.Config{
 		BasicAuthUser: *authUser,
 		BasicAuthPass: *authPass,
@@ -104,18 +122,9 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
-	if err := eng.RecoverOnStartup(ctx); err != nil {
-		logger.Error("startup crash recovery failed", "err", err)
-	}
-	eng.StartPowerSync(ctx, *syncInterval)
-
 	go func() {
 		logger.Info("starting sarcastic Ironic-compatible API server",
 			"listen", *listenAddr,
-			"db", *dbPath,
 			"bmc_driver", *bmcDriver,
 			"media_base_url", *mediaBaseURL,
 			"fast_track", *fastTrack,
@@ -135,12 +144,29 @@ func main() {
 
 	<-ctx.Done()
 	logger.Info("shutting down sarcastic")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
-		logger.Error("graceful shutdown failed", "err", err)
+		logger.Error("graceful HTTP shutdown failed", "err", err)
+	}
+	if riverDisp != nil {
+		if err := riverDisp.Stop(shutdownCtx); err != nil {
+			logger.Error("graceful River shutdown failed", "err", err)
+		}
 	}
 	eng.Wait()
+}
+
+func openStore(ctx context.Context, dsn string) (store.Store, error) {
+	switch {
+	case dsn == "memory":
+		return memory.New(), nil
+	case strings.HasPrefix(dsn, "postgres://"), strings.HasPrefix(dsn, "postgresql://"):
+		return postgres.Open(ctx, dsn)
+	default:
+		path := strings.TrimPrefix(dsn, "sqlite://")
+		return sqlite.Open(path)
+	}
 }
 
 func envOrDefault(key, fallback string) string {

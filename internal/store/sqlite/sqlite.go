@@ -110,6 +110,17 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+// DB exposes the underlying *sql.DB so River (riversqlite) shares the same
+// single-writer connection pool and transaction boundary.
+func (s *Store) DB() *sql.DB {
+	return s.db
+}
+
+// Dialect identifies this store as SQLite.
+func (s *Store) Dialect() store.Dialect {
+	return store.DialectSQLite
+}
+
 func nullableString(val string) any {
 	if val == "" {
 		return nil

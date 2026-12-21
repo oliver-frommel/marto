@@ -149,6 +149,12 @@ func (e *Engine) HandleHeartbeat(ctx context.Context, nodeUUID string, req agent
 	unlock()
 
 	if shouldDispatch {
+		if e.dispatcher != nil {
+			return e.dispatcher.EnqueueAgentWorkflow(ctx, AgentWorkflowTask{
+				NodeUUID:      node.UUID,
+				ExpectedState: state,
+			})
+		}
 		taskCtx, cancel := context.WithCancel(context.Background())
 		e.registerActiveTask(node.UUID, cancel)
 		id := node.UUID
@@ -156,7 +162,7 @@ func (e *Engine) HandleHeartbeat(ctx context.Context, nodeUUID string, req agent
 		go func() {
 			defer e.wg.Done()
 			defer e.clearActiveTask(id, cancel)
-			e.runAgentWorkflow(taskCtx, id, state)
+			e.RunAgentWorkflow(taskCtx, id, state)
 		}()
 	}
 
@@ -305,8 +311,8 @@ func (e *Engine) bootIPARamdisk(ctx context.Context, node *domain.Node, ep bmc.E
 	return nil
 }
 
-// runAgentWorkflow executes IPA in-band steps when a heartbeat arrives for a waiting node.
-func (e *Engine) runAgentWorkflow(ctx context.Context, nodeUUID string, expectedState domain.ProvisionState) {
+// RunAgentWorkflow executes IPA in-band steps when a heartbeat arrives for a waiting node.
+func (e *Engine) RunAgentWorkflow(ctx context.Context, nodeUUID string, expectedState domain.ProvisionState) {
 	node, err := e.store.GetNode(ctx, nodeUUID)
 	if err != nil {
 		return

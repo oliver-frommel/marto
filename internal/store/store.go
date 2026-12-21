@@ -2,9 +2,34 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"time"
 
 	"github.com/sarcastic-metal/sarcastic/internal/domain"
 )
+
+// Dialect identifies the SQL backend behind a SQLBacked store.
+type Dialect string
+
+const (
+	DialectSQLite   Dialect = "sqlite"
+	DialectPostgres Dialect = "postgres"
+)
+
+// SQLBacked is implemented by SQL-backed stores (SQLite and PostgreSQL) so
+// durable workflow engines like River can share the exact same *sql.DB pool
+// and ACID transaction boundary.
+type SQLBacked interface {
+	Store
+	DB() *sql.DB
+	Dialect() Dialect
+}
+
+// SyncClaimer is optionally implemented by multi-replica stores (PostgreSQL)
+// to shard periodic power/health sync across replicas using FOR UPDATE SKIP LOCKED.
+type SyncClaimer interface {
+	ClaimNodesForPowerSync(ctx context.Context, limit int, nextInterval time.Duration) ([]*domain.Node, error)
+}
 
 // NodeFilter filters GET /v1/nodes queries.
 type NodeFilter struct {
