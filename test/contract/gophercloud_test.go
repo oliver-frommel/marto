@@ -11,15 +11,15 @@ import (
 	"github.com/gophercloud/gophercloud/v2/openstack/baremetal/v1/nodes"
 	"github.com/gophercloud/gophercloud/v2/openstack/baremetal/v1/ports"
 
-	"github.com/sarcastic-metal/sarcastic/internal/api/ironic"
-	"github.com/sarcastic-metal/sarcastic/internal/bmc/mock"
-	"github.com/sarcastic-metal/sarcastic/internal/engine"
-	"github.com/sarcastic-metal/sarcastic/internal/store/sqlite"
-	"github.com/sarcastic-metal/sarcastic/internal/telemetry"
+	"github.com/ferric-metal/ferric/internal/api/ironic"
+	"github.com/ferric-metal/ferric/internal/bmc/mock"
+	"github.com/ferric-metal/ferric/internal/engine"
+	"github.com/ferric-metal/ferric/internal/store/sqlite"
+	"github.com/ferric-metal/ferric/internal/telemetry"
 )
 
 // inMemoryTransport routes real Gophercloud v2 HTTP requests directly to
-// sarcastic's http.Handler without opening a loopback TCP socket.
+// ferric's http.Handler without opening a loopback TCP socket.
 type inMemoryTransport struct {
 	handler http.Handler
 }
@@ -48,7 +48,7 @@ func newGophercloudClient(t *testing.T) (*gophercloud.ServiceClient, *engine.Eng
 	}
 	client := &gophercloud.ServiceClient{
 		ProviderClient: provider,
-		Endpoint:       "http://sarcastic.local/v1/",
+		Endpoint:       "http://ferric.local/v1/",
 		Type:           "baremetal",
 	}
 	// Negotiate BMO's baseline microversion (1.89)

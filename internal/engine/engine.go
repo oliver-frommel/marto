@@ -8,12 +8,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sarcastic-metal/sarcastic/internal/agent"
-	"github.com/sarcastic-metal/sarcastic/internal/bmc"
-	"github.com/sarcastic-metal/sarcastic/internal/domain"
-	"github.com/sarcastic-metal/sarcastic/internal/media"
-	"github.com/sarcastic-metal/sarcastic/internal/store"
-	"github.com/sarcastic-metal/sarcastic/internal/telemetry"
+	"github.com/ferric-metal/ferric/internal/agent"
+	"github.com/ferric-metal/ferric/internal/bmc"
+	"github.com/ferric-metal/ferric/internal/domain"
+	"github.com/ferric-metal/ferric/internal/media"
+	"github.com/ferric-metal/ferric/internal/store"
+	"github.com/ferric-metal/ferric/internal/telemetry"
 )
 
 // ProvisionRequest captures the payload of PUT /v1/nodes/{id}/states/provision.

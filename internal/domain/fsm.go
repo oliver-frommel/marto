@@ -96,13 +96,13 @@ func CanDeleteNode(n *Node) error {
 	}
 }
 
-// ValidateDriver checks whether the node's driver is supported by sarcastic.
+// ValidateDriver checks whether the node's driver is supported by ferric.
 func ValidateDriver(driver string) error {
 	switch driver {
 	case "redfish", "idrac", "idrac-redfish", "redfish-virtualmedia":
 		return nil
 	default:
-		return BadRequest("unsupported driver %q: sarcastic supports Redfish drivers (redfish, idrac, idrac-redfish, redfish-virtualmedia)", driver)
+		return BadRequest("unsupported driver %q: ferric supports Redfish drivers (redfish, idrac, idrac-redfish, redfish-virtualmedia)", driver)
 	}
 }
 

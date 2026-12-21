@@ -16,13 +16,13 @@ stringData:
 apiVersion: v1
 kind: Service
 metadata:
-  name: sarcastic
+  name: ferric
   namespace: baremetal-operator-system
   labels:
-    app.kubernetes.io/name: sarcastic
+    app.kubernetes.io/name: ferric
 spec:
   selector:
-    app.kubernetes.io/name: sarcastic
+    app.kubernetes.io/name: ferric
   ports:
     - name: api
       port: 6385
@@ -31,48 +31,48 @@ spec:
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: sarcastic
+  name: ferric
   namespace: baremetal-operator-system
   labels:
-    app.kubernetes.io/name: sarcastic
+    app.kubernetes.io/name: ferric
 spec:
-  serviceName: sarcastic
+  serviceName: ferric
   replicas: 1
   selector:
     matchLabels:
-      app.kubernetes.io/name: sarcastic
+      app.kubernetes.io/name: ferric
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: sarcastic
+        app.kubernetes.io/name: ferric
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "6385"
         prometheus.io/path: "/metrics"
     spec:
       containers:
-        - name: sarcastic
-          image: ghcr.io/sarcastic-metal/sarcastic:latest
+        - name: ferric
+          image: ghcr.io/ferric-metal/ferric:latest
           imagePullPolicy: IfNotPresent
           args:
             - --listen=:6385
-            - --db=/data/sarcastic.db
+            - --db=/data/ferric.db
             - --media-dir=/data/media
             - --bmc-driver=redfish
             - --fast-track=true
           env:
-            - name: SARCASTIC_API_URL
-              value: "http://sarcastic.baremetal-operator-system.svc.cluster.local:6385"
-            - name: SARCASTIC_MEDIA_BASE_URL
-              value: "http://sarcastic.baremetal-operator-system.svc.cluster.local:6385/media"
-            - name: SARCASTIC_IPA_ISO
+            - name: FERRIC_API_URL
+              value: "http://ferric.baremetal-operator-system.svc.cluster.local:6385"
+            - name: FERRIC_MEDIA_BASE_URL
+              value: "http://ferric.baremetal-operator-system.svc.cluster.local:6385/media"
+            - name: FERRIC_IPA_ISO
               value: "https://tarballs.opendev.org/openstack/ironic-python-agent/dib/ipa-centos9-master.iso"
-            - name: SARCASTIC_BASIC_AUTH_USER
+            - name: FERRIC_BASIC_AUTH_USER
               valueFrom:
                 secretKeyRef:
                   name: ironic-credentials
                   key: username
-            - name: SARCASTIC_BASIC_AUTH_PASS
+            - name: FERRIC_BASIC_AUTH_PASS
               valueFrom:
                 secretKeyRef:
                   name: ironic-credentials

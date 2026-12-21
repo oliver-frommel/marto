@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sarcastic-metal/sarcastic/internal/bmc"
-	"github.com/sarcastic-metal/sarcastic/internal/domain"
-	"github.com/sarcastic-metal/sarcastic/internal/engine"
-	"github.com/sarcastic-metal/sarcastic/internal/store"
-	"github.com/sarcastic-metal/sarcastic/internal/telemetry"
+	"github.com/ferric-metal/ferric/internal/bmc"
+	"github.com/ferric-metal/ferric/internal/domain"
+	"github.com/ferric-metal/ferric/internal/engine"
+	"github.com/ferric-metal/ferric/internal/store"
+	"github.com/ferric-metal/ferric/internal/telemetry"
 )
 
 // Config configures the Ironic v1 HTTP API adapter.
@@ -166,7 +166,7 @@ func (s *Server) basicAuthMiddleware(next http.Handler) http.Handler {
 		userMatch := subtle.ConstantTimeCompare([]byte(u), []byte(s.authUser)) == 1
 		passMatch := subtle.ConstantTimeCompare([]byte(p), []byte(s.authPass)) == 1
 		if !ok || !userMatch || !passMatch {
-			w.Header().Set("WWW-Authenticate", `Basic realm="sarcastic"`)
+			w.Header().Set("WWW-Authenticate", `Basic realm="ferric"`)
 			s.writeError(w, &domain.APIError{
 				StatusCode: http.StatusUnauthorized,
 				FaultCode:  "Client",
@@ -213,8 +213,8 @@ func (s *Server) v1VersionObject(r *http.Request) map[string]any {
 func (s *Server) handleRootVersions(w http.ResponseWriter, r *http.Request) {
 	v1 := s.v1VersionObject(r)
 	s.writeJSON(w, http.StatusOK, map[string]any{
-		"name":            "OpenStack Ironic API (sarcastic)",
-		"description":     "sarcastic is a Go bare-metal provisioning engine compatible with OpenStack Ironic v1 for Metal3.",
+		"name":            "OpenStack Ironic API (ferric)",
+		"description":     "ferric is a Go bare-metal provisioning engine compatible with OpenStack Ironic v1 for Metal3.",
 		"default_version": v1,
 		"versions":        []any{v1},
 	})

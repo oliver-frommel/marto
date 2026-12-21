@@ -10,16 +10,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sarcastic-metal/sarcastic/internal/agent"
-	"github.com/sarcastic-metal/sarcastic/internal/bmc"
-	"github.com/sarcastic-metal/sarcastic/internal/domain"
-	"github.com/sarcastic-metal/sarcastic/internal/media"
-	"github.com/sarcastic-metal/sarcastic/internal/store"
+	"github.com/ferric-metal/ferric/internal/agent"
+	"github.com/ferric-metal/ferric/internal/bmc"
+	"github.com/ferric-metal/ferric/internal/domain"
+	"github.com/ferric-metal/ferric/internal/media"
+	"github.com/ferric-metal/ferric/internal/store"
 )
 
 // AgentConfig configures IPA ramdisk callbacks, fast-track, and watchdogs.
 type AgentConfig struct {
-	APIURL           string        // External sarcastic API URL passed to IPA kernel cmdline
+	APIURL           string        // External ferric API URL passed to IPA kernel cmdline
 	DefaultIPAISO    string        // Optional default IPA boot ISO URL
 	FastTrack        bool          // Allow reusing a live heartbeating IPA without rebooting
 	HeartbeatTimeout time.Duration // Default 60s (matches Ironic agent.heartbeat_timeout)
@@ -220,7 +220,7 @@ func (e *Engine) ContinueInspection(ctx context.Context, req ContinueInspectionR
 			Address:    lower,
 			PXEEnabled: false,
 			LocalLinkConnection: map[string]any{},
-			Extra:      map[string]any{"discovered_by": "sarcastic-inspection"},
+			Extra:      map[string]any{"discovered_by": "ferric-inspection"},
 			CreatedAt:  time.Now().UTC(),
 		})
 		knownMACs[lower] = true

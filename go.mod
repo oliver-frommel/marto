@@ -1,4 +1,4 @@
-module github.com/sarcastic-metal/sarcastic
+module github.com/ferric-metal/ferric
 
 go 1.26.0
 

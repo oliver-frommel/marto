@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sarcastic-metal/sarcastic/internal/domain"
-	"github.com/sarcastic-metal/sarcastic/internal/store"
-	"github.com/sarcastic-metal/sarcastic/internal/store/postgres"
+	"github.com/ferric-metal/ferric/internal/domain"
+	"github.com/ferric-metal/ferric/internal/store"
+	"github.com/ferric-metal/ferric/internal/store/postgres"
 )
 
 // Compile-time interface assertions ensuring postgres.Store satisfies both SQLBacked and SyncClaimer.
@@ -18,9 +18,9 @@ var (
 )
 
 func TestPostgresStoreIntegration(t *testing.T) {
-	dsn := os.Getenv("SARCASTIC_TEST_POSTGRES_DSN")
+	dsn := os.Getenv("FERRIC_TEST_POSTGRES_DSN")
 	if dsn == "" {
-		t.Skip("SARCASTIC_TEST_POSTGRES_DSN not set; skipping live PostgreSQL integration test")
+		t.Skip("FERRIC_TEST_POSTGRES_DSN not set; skipping live PostgreSQL integration test")
 	}
 
 	ctx := context.Background()

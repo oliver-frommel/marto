@@ -7,8 +7,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sarcastic-metal/sarcastic/internal/domain"
-	"github.com/sarcastic-metal/sarcastic/internal/store"
+	"github.com/ferric-metal/ferric/internal/domain"
+	"github.com/ferric-metal/ferric/internal/store"
 )
 
 // Store is a thread-safe in-memory store used for Phase 0 contract testing.

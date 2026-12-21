@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sarcastic-metal/sarcastic/internal/bmc"
-	"github.com/sarcastic-metal/sarcastic/internal/bmc/mock"
-	"github.com/sarcastic-metal/sarcastic/internal/domain"
-	"github.com/sarcastic-metal/sarcastic/internal/engine"
-	"github.com/sarcastic-metal/sarcastic/internal/media"
-	"github.com/sarcastic-metal/sarcastic/internal/store/memory"
-	"github.com/sarcastic-metal/sarcastic/internal/telemetry"
+	"github.com/ferric-metal/ferric/internal/bmc"
+	"github.com/ferric-metal/ferric/internal/bmc/mock"
+	"github.com/ferric-metal/ferric/internal/domain"
+	"github.com/ferric-metal/ferric/internal/engine"
+	"github.com/ferric-metal/ferric/internal/media"
+	"github.com/ferric-metal/ferric/internal/store/memory"
+	"github.com/ferric-metal/ferric/internal/telemetry"
 )
 
 type lyingBIOSDriver struct {
@@ -31,7 +31,7 @@ func TestOutOfBandBIOSFirmwareRAIDCleanAndServiceSteps(t *testing.T) {
 	drv := mock.New()
 	mediaMgr, err := media.NewManager(media.Config{
 		RootDir:    t.TempDir(),
-		BaseURL:    "https://sarcastic.local/media",
+		BaseURL:    "https://ferric.local/media",
 		HTTPClient: &http.Client{Transport: staticRoundTripper{body: []byte("DELL-DUP-BINARY")}},
 	})
 	if err != nil {
@@ -154,7 +154,7 @@ func TestRecoverOnStartupHandlesInterruptedAndWaitStates(t *testing.T) {
 	st := memory.New()
 	eng := engine.New(st, mock.New(), telemetry.NewMetrics(), nil)
 
-	// Node 1 was mid-deploying when sarcastic crashed -> must recover to deploy failed
+	// Node 1 was mid-deploying when ferric crashed -> must recover to deploy failed
 	_ = st.CreateNode(ctx, &domain.Node{
 		UUID:               "77777777-7777-4777-8777-777777777777",
 		Driver:             "idrac-redfish",

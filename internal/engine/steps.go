@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sarcastic-metal/sarcastic/internal/bmc"
-	"github.com/sarcastic-metal/sarcastic/internal/domain"
-	"github.com/sarcastic-metal/sarcastic/internal/store"
+	"github.com/ferric-metal/ferric/internal/bmc"
+	"github.com/ferric-metal/ferric/internal/domain"
+	"github.com/ferric-metal/ferric/internal/store"
 )
 
 // isOutOfBandStep reports whether a clean/service step runs directly over Redfish
@@ -191,7 +191,7 @@ func (e *Engine) waitForBMCJob(ctx context.Context, node *domain.Node, ep bmc.En
 		return fmt.Errorf("bmc job %s failed: %s", job.ID, job.Message)
 	}
 
-	// Persist active job ID so RecoverOnStartup can resume if sarcastic restarts.
+	// Persist active job ID so RecoverOnStartup can resume if ferric restarts.
 	node.DriverInternalInfo["active_bmc_job_id"] = job.ID
 	_ = e.store.UpdateNode(ctx, node)
 	defer func() {
@@ -228,7 +228,7 @@ func (e *Engine) waitForBMCJob(ctx context.Context, node *domain.Node, ep bmc.En
 	}
 }
 
-// RecoverOnStartup reconciles nodes that were mid-transition when sarcastic restarted.
+// RecoverOnStartup reconciles nodes that were mid-transition when ferric restarted.
 // Wait states (inspect wait, clean wait, wait call-back, service wait) are preserved
 // so running IPA ramdisks resume seamlessly on their next heartbeat.
 func (e *Engine) RecoverOnStartup(ctx context.Context) error {
@@ -244,7 +244,7 @@ func (e *Engine) RecoverOnStartup(ctx context.Context) error {
 			unlock := e.lockNode(n.UUID)
 			current, err := e.store.GetNode(ctx, n.UUID)
 			if err == nil && current.ProvisionState == n.ProvisionState {
-				msg := fmt.Sprintf("interrupted by sarcastic restart while in state %q", current.ProvisionState)
+				msg := fmt.Sprintf("interrupted by ferric restart while in state %q", current.ProvisionState)
 				current.LastError = &msg
 				current.ProvisionState = failureStateFor(current.ProvisionState)
 				current.TargetProvisionState = ""

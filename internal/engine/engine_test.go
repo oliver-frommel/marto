@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sarcastic-metal/sarcastic/internal/bmc/mock"
-	"github.com/sarcastic-metal/sarcastic/internal/domain"
-	"github.com/sarcastic-metal/sarcastic/internal/engine"
-	"github.com/sarcastic-metal/sarcastic/internal/media"
-	"github.com/sarcastic-metal/sarcastic/internal/store/memory"
-	"github.com/sarcastic-metal/sarcastic/internal/telemetry"
+	"github.com/ferric-metal/ferric/internal/bmc/mock"
+	"github.com/ferric-metal/ferric/internal/domain"
+	"github.com/ferric-metal/ferric/internal/engine"
+	"github.com/ferric-metal/ferric/internal/media"
+	"github.com/ferric-metal/ferric/internal/store/memory"
+	"github.com/ferric-metal/ferric/internal/telemetry"
 )
 
 type staticRoundTripper struct{ body []byte }
@@ -93,7 +93,7 @@ func TestEngineLiveISOWithConfigDriveAndDeprovision(t *testing.T) {
 	drv := mock.New()
 	mediaMgr, err := media.NewManager(media.Config{
 		RootDir:    t.TempDir(),
-		BaseURL:    "https://sarcastic.local/media",
+		BaseURL:    "https://ferric.local/media",
 		HTTPClient: &http.Client{Transport: staticRoundTripper{body: []byte("LIVE-ISO-BYTES")}},
 	})
 	if err != nil {

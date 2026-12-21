@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sarcastic-metal/sarcastic/internal/domain"
-	"github.com/sarcastic-metal/sarcastic/internal/store"
+	"github.com/ferric-metal/ferric/internal/domain"
+	"github.com/ferric-metal/ferric/internal/store"
 )
 
 // IronicImportConfig configures a zero-reboot live state import from OpenStack Ironic.
@@ -205,7 +205,7 @@ func ImportFromIronic(ctx context.Context, cfg IronicImportConfig, dst store.Sto
 }
 
 // CopyStore migrates all nodes, ports, inventories, BIOS settings, and firmware
-// components from one sarcastic Store backend to another (e.g. SQLite -> PostgreSQL HA).
+// components from one ferric Store backend to another (e.g. SQLite -> PostgreSQL HA).
 func CopyStore(ctx context.Context, src, dst store.Store) (*Report, error) {
 	report := &Report{}
 

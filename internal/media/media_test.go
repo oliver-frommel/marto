@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sarcastic-metal/sarcastic/internal/media"
-	"github.com/sarcastic-metal/sarcastic/internal/store/memory"
+	"github.com/ferric-metal/ferric/internal/media"
+	"github.com/ferric-metal/ferric/internal/store/memory"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -100,7 +100,7 @@ func TestImageCacheAndServing(t *testing.T) {
 
 	mgr, err := media.NewManager(media.Config{
 		RootDir:    t.TempDir(),
-		BaseURL:    "https://sarcastic.local/media",
+		BaseURL:    "https://ferric.local/media",
 		HTTPClient: client,
 	})
 	if err != nil {
@@ -112,7 +112,7 @@ func TestImageCacheAndServing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureCachedImage: %v", err)
 	}
-	relPath := strings.TrimPrefix(servedURL, "https://sarcastic.local/media")
+	relPath := strings.TrimPrefix(servedURL, "https://ferric.local/media")
 	req := httptest.NewRequest(http.MethodGet, relPath, nil)
 	rec := httptest.NewRecorder()
 	mgr.Handler().ServeHTTP(rec, req)
@@ -144,7 +144,7 @@ func TestStatelessDBBackedMediaAndRangeRequests(t *testing.T) {
 	// Replica A builds configdrive.iso into the shared DB (not on Replica B's disk!)
 	replicaA, err := media.NewManager(media.Config{
 		RootDir:   t.TempDir(),
-		BaseURL:   "https://sarcastic.local/media",
+		BaseURL:   "https://ferric.local/media",
 		BlobStore: sharedDB,
 	})
 	if err != nil {
@@ -160,13 +160,13 @@ func TestStatelessDBBackedMediaAndRangeRequests(t *testing.T) {
 	// Replica B has a completely separate empty local directory, yet serves the exact ISO with HTTP Range support!
 	replicaB, err := media.NewManager(media.Config{
 		RootDir:   t.TempDir(),
-		BaseURL:   "https://sarcastic.local/media",
+		BaseURL:   "https://ferric.local/media",
 		BlobStore: sharedDB,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	relPath := strings.TrimPrefix(cdURL, "https://sarcastic.local/media")
+	relPath := strings.TrimPrefix(cdURL, "https://ferric.local/media")
 	req := httptest.NewRequest(http.MethodGet, relPath, nil)
 	req.Header.Set("Range", "bytes=32768-32773") // PVD magic at sector 16 (\x01CD001)
 	rec := httptest.NewRecorder()

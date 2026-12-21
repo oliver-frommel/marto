@@ -12,8 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/sarcastic-metal/sarcastic/internal/domain"
-	"github.com/sarcastic-metal/sarcastic/internal/store"
+	"github.com/ferric-metal/ferric/internal/domain"
+	"github.com/ferric-metal/ferric/internal/store"
 )
 
 const schemaV1 = `
@@ -293,7 +293,7 @@ func (s *Store) DeleteNode(ctx context.Context, ident string) error {
 }
 
 // ClaimNodesForPowerSync atomically claims a shard of non-maintenance nodes due
-// for power/health sync using FOR UPDATE SKIP LOCKED so multiple sarcastic replicas
+// for power/health sync using FOR UPDATE SKIP LOCKED so multiple ferric replicas
 // never poll the same Dell iDRAC concurrently.
 func (s *Store) ClaimNodesForPowerSync(ctx context.Context, limit int, nextInterval time.Duration) ([]*domain.Node, error) {
 	if limit <= 0 {

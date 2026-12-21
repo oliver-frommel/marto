@@ -4,9 +4,9 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/sarcastic ./cmd/sarcastic
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/ferric ./cmd/ferric
 
 FROM gcr.io/distroless/static-debian12:nonroot
-COPY --from=builder /out/sarcastic /sarcastic
+COPY --from=builder /out/ferric /ferric
 EXPOSE 6385
-ENTRYPOINT ["/sarcastic"]
+ENTRYPOINT ["/ferric"]

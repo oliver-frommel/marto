@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"time"
 
-	"github.com/sarcastic-metal/sarcastic/internal/domain"
+	"github.com/ferric-metal/ferric/internal/domain"
 )
 
 // Dialect identifies the SQL backend behind a SQLBacked store.
@@ -32,7 +32,7 @@ type SyncClaimer interface {
 }
 
 // MediaBlobStore stores small per-node virtual media ISOs (configdrive.iso, boot.iso)
-// inside the database so any stateless sarcastic replica can serve them over HTTPS
+// inside the database so any stateless ferric replica can serve them over HTTPS
 // with Range support and zero shared-filesystem dependency.
 type MediaBlobStore interface {
 	SaveNodeMedia(ctx context.Context, nodeUUID, name string, data []byte) error

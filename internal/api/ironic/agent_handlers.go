@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/sarcastic-metal/sarcastic/internal/agent"
-	"github.com/sarcastic-metal/sarcastic/internal/domain"
-	"github.com/sarcastic-metal/sarcastic/internal/engine"
+	"github.com/ferric-metal/ferric/internal/agent"
+	"github.com/ferric-metal/ferric/internal/domain"
+	"github.com/ferric-metal/ferric/internal/engine"
 )
 
 // handleLookup handles GET /v1/lookup?addresses=...&node_uuid=... and POST /v1/lookup

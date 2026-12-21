@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sarcastic-metal/sarcastic/internal/bmc"
-	"github.com/sarcastic-metal/sarcastic/internal/bmc/redfish"
-	"github.com/sarcastic-metal/sarcastic/internal/domain"
+	"github.com/ferric-metal/ferric/internal/bmc"
+	"github.com/ferric-metal/ferric/internal/bmc/redfish"
+	"github.com/ferric-metal/ferric/internal/domain"
 )
 
 // fakeIDRAC simulates a Dell PowerEdge iDRAC9 Redfish API in-memory,
