@@ -240,6 +240,10 @@ func (m *Manager) EnsureCachedImage(ctx context.Context, sourceURL, checksum, ch
 	if err := os.Rename(tmpPath, destPath); err != nil {
 		return "", err
 	}
+	// Align mtime with wall-clock time.Now() (same clock domain as cache-hit os.Chtimes,
+	// avoiding Linux CLOCK_REALTIME_COARSE vs CLOCK_REALTIME skew in LRU ordering).
+	now := time.Now()
+	_ = os.Chtimes(destPath, now, now)
 	if m.maxCacheBytes > 0 {
 		m.evictCache(fileName)
 	}

@@ -50,30 +50,39 @@ func TestMediaCacheLRUEviction(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	pathFor := func(u string) string {
+		return filepath.Join(root, "images", strings.TrimPrefix(u, "http://marto.local/media/images/"))
+	}
+
 	ctx := context.Background()
 	u1, err := mgr.EnsureCachedImage(ctx, "http://upstream/img1.iso", "", "")
 	if err != nil {
 		t.Fatalf("cache img1: %v", err)
 	}
-	time.Sleep(15 * time.Millisecond)
 	u2, err := mgr.EnsureCachedImage(ctx, "http://upstream/img2.iso", "", "")
 	if err != nil {
 		t.Fatalf("cache img2: %v", err)
 	}
-	time.Sleep(15 * time.Millisecond)
-	// Touch img1 via cache hit so img2 becomes the least-recently-used entry.
+	// Set well-separated historical mtimes (img1 older than img2) so LRU ordering
+	// is 100% deterministic across all filesystem timestamp granularities.
+	base := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(pathFor(u1), base, base); err != nil {
+		t.Fatalf("chtimes img1: %v", err)
+	}
+	t2 := base.Add(1 * time.Hour)
+	if err := os.Chtimes(pathFor(u2), t2, t2); err != nil {
+		t.Fatalf("chtimes img2: %v", err)
+	}
+
+	// Touch img1 via cache hit so img1's mtime jumps to now and img2 becomes the LRU entry.
 	if _, err := mgr.EnsureCachedImage(ctx, "http://upstream/img1.iso", "", ""); err != nil {
 		t.Fatalf("cache hit img1: %v", err)
 	}
-	time.Sleep(15 * time.Millisecond)
 	u3, err := mgr.EnsureCachedImage(ctx, "http://upstream/img3.iso", "", "")
 	if err != nil {
 		t.Fatalf("cache img3: %v", err)
 	}
 
-	pathFor := func(u string) string {
-		return filepath.Join(root, "images", strings.TrimPrefix(u, "http://marto.local/media/images/"))
-	}
 	if _, err := os.Stat(pathFor(u2)); !os.IsNotExist(err) {
 		t.Fatalf("expected least-recently-used img2 to be evicted")
 	}

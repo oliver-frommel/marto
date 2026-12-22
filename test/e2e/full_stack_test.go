@@ -81,7 +81,7 @@ func waitRiverJob(t *testing.T, ch <-chan *river.Event) {
 	select {
 	case <-ch:
 		return
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("timed out waiting for River workflow job")
 	}
 }

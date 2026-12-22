@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,11 +14,41 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverdatabasesql"
 	"github.com/riverqueue/river/riverdriver/riversqlite"
 	"github.com/riverqueue/river/rivermigrate"
+	"github.com/riverqueue/river/rivertype"
 
 	"github.com/oliver-frommel/marto/internal/domain"
 	"github.com/oliver-frommel/marto/internal/engine"
 	"github.com/oliver-frommel/marto/internal/store"
 )
+
+// nodeJobTag formats a node UUID into a valid River tag matching \A[\w][\w\-]+[\w]\z.
+func nodeJobTag(nodeUUID string) string {
+	var b strings.Builder
+	b.WriteString("node_")
+	for i := 0; i < len(nodeUUID); i++ {
+		c := nodeUUID[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	tag := b.String()
+	if len(tag) > 250 {
+		tag = tag[:250]
+	}
+	if strings.HasSuffix(tag, "-") {
+		tag += "0"
+	}
+	return tag
+}
+
+func nodeJobTags(nodeUUID string) []string {
+	if nodeUUID == "" {
+		return nil
+	}
+	return []string{nodeJobTag(nodeUUID)}
+}
 
 // ProvisionNodeArgs is the persisted River job payload for a node FSM transition.
 type ProvisionNodeArgs struct {
@@ -29,11 +60,12 @@ type ProvisionNodeArgs struct {
 
 func (ProvisionNodeArgs) Kind() string { return "marto.provision_node" }
 
-func (ProvisionNodeArgs) InsertOpts() river.InsertOpts {
+func (a ProvisionNodeArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{
 		MaxAttempts: 3,
+		Tags:        nodeJobTags(a.NodeUUID),
 		UniqueOpts: river.UniqueOpts{
-			ByArgs: true,
+			ByArgs:   true,
 			ByPeriod: 5 * time.Minute,
 		},
 	}
@@ -47,11 +79,12 @@ type AgentWorkflowArgs struct {
 
 func (AgentWorkflowArgs) Kind() string { return "marto.agent_workflow" }
 
-func (AgentWorkflowArgs) InsertOpts() river.InsertOpts {
+func (a AgentWorkflowArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{
 		MaxAttempts: 3,
+		Tags:        nodeJobTags(a.NodeUUID),
 		UniqueOpts: river.UniqueOpts{
-			ByArgs: true,
+			ByArgs:   true,
 			ByPeriod: 5 * time.Minute,
 		},
 	}
@@ -126,7 +159,6 @@ type RiverConfig struct {
 type RiverDispatcher struct {
 	driver riverdriver.Driver[*sql.Tx]
 	client *river.Client[*sql.Tx]
-	store  store.Store
 	logger *slog.Logger
 
 	mu         sync.Mutex
@@ -196,11 +228,9 @@ func NewRiverDispatcher(st store.SQLBacked, eng *engine.Engine, cfg RiverConfig)
 		return nil, fmt.Errorf("create river client (%s): %w", st.Dialect(), err)
 	}
 
-	nodeStore, _ := st.(store.Store)
 	return &RiverDispatcher{
 		driver:     drv,
 		client:     client,
-		store:      nodeStore,
 		logger:     cfg.Logger,
 		activeJobs: make(map[string]int64),
 	}, nil
@@ -236,26 +266,6 @@ func (d *RiverDispatcher) Client() *river.Client[*sql.Tx] {
 	return d.client
 }
 
-func (d *RiverDispatcher) recordActiveJob(ctx context.Context, nodeUUID string, jobID int64) {
-	d.mu.Lock()
-	d.activeJobs[nodeUUID] = jobID
-	d.mu.Unlock()
-	if d.store == nil {
-		return
-	}
-	node, err := d.store.GetNode(ctx, nodeUUID)
-	if err != nil {
-		return
-	}
-	if node.DriverInternalInfo == nil {
-		node.DriverInternalInfo = map[string]any{}
-	}
-	node.DriverInternalInfo["active_river_job_id"] = jobID
-	if err := d.store.UpdateNode(ctx, node); err != nil {
-		d.logger.Warn("failed to persist active_river_job_id", "node_uuid", nodeUUID, "job_id", jobID, "err", err)
-	}
-}
-
 func (d *RiverDispatcher) EnqueueProvision(ctx context.Context, task engine.ProvisionTask) error {
 	res, err := d.client.Insert(ctx, ProvisionNodeArgs{
 		NodeUUID:    task.NodeUUID,
@@ -266,7 +276,9 @@ func (d *RiverDispatcher) EnqueueProvision(ctx context.Context, task engine.Prov
 	if err != nil {
 		return fmt.Errorf("enqueue river provision job: %w", err)
 	}
-	d.recordActiveJob(ctx, task.NodeUUID, res.Job.ID)
+	d.mu.Lock()
+	d.activeJobs[task.NodeUUID] = res.Job.ID
+	d.mu.Unlock()
 	return nil
 }
 
@@ -278,31 +290,53 @@ func (d *RiverDispatcher) EnqueueAgentWorkflow(ctx context.Context, task engine.
 	if err != nil {
 		return fmt.Errorf("enqueue river agent workflow job: %w", err)
 	}
-	d.recordActiveJob(ctx, task.NodeUUID, res.Job.ID)
+	d.mu.Lock()
+	d.activeJobs[task.NodeUUID] = res.Job.ID
+	d.mu.Unlock()
 	return nil
 }
 
 func (d *RiverDispatcher) CancelNode(ctx context.Context, nodeUUID string) error {
 	d.mu.Lock()
-	jobID, ok := d.activeJobs[nodeUUID]
+	localJobID, hasLocal := d.activeJobs[nodeUUID]
 	delete(d.activeJobs, nodeUUID)
 	d.mu.Unlock()
 
-	if !ok && d.store != nil {
-		if node, err := d.store.GetNode(ctx, nodeUUID); err == nil && node.DriverInternalInfo != nil {
-			switch v := node.DriverInternalInfo["active_river_job_id"].(type) {
-			case int64:
-				jobID, ok = v, true
-			case float64:
-				jobID, ok = int64(v), true
-			}
-			delete(node.DriverInternalInfo, "active_river_job_id")
-			_ = d.store.UpdateNode(ctx, node)
+	cancelled := make(map[int64]bool)
+	var firstErr error
+	if hasLocal && localJobID > 0 {
+		cancelled[localJobID] = true
+		if _, err := d.client.JobCancel(ctx, localJobID); err != nil {
+			firstErr = err
 		}
 	}
-	if !ok || jobID <= 0 {
-		return nil
+
+	// Cross-replica / post-restart cancellation: query River's own job table by
+	// node tag so any replica can cancel active jobs without touching the nodes table.
+	if nodeUUID != "" {
+		params := river.NewJobListParams().
+			Kinds(ProvisionNodeArgs{}.Kind(), AgentWorkflowArgs{}.Kind()).
+			States(
+				rivertype.JobStateAvailable,
+				rivertype.JobStateRunning,
+				rivertype.JobStateRetryable,
+				rivertype.JobStateScheduled,
+			).
+			TagsAny(nodeJobTag(nodeUUID)).
+			First(50)
+		if res, err := d.client.JobList(ctx, params); err == nil {
+			for _, j := range res.Jobs {
+				if cancelled[j.ID] {
+					continue
+				}
+				cancelled[j.ID] = true
+				if _, err := d.client.JobCancel(ctx, j.ID); err != nil && firstErr == nil {
+					firstErr = err
+				}
+			}
+		} else if firstErr == nil {
+			firstErr = err
+		}
 	}
-	_, err := d.client.JobCancel(ctx, jobID)
-	return err
+	return firstErr
 }

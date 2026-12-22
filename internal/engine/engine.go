@@ -504,7 +504,6 @@ func (e *Engine) RunProvisionTask(ctx context.Context, nodeUUID string, verb dom
 		return
 	}
 
-	delete(node.DriverInternalInfo, "active_river_job_id")
 	now := time.Now().UTC()
 	node.UpdatedAt = &now
 	node.ProvisionUpdatedAt = &now
