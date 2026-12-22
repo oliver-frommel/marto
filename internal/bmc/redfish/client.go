@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -157,11 +158,13 @@ func (sc *sessionCache) drainAll() []struct {
 // Client is an OEM-aware Redfish HTTP client with connection pooling,
 // X-Auth-Token session caching, and injectable Transport for fixture testing.
 type Client struct {
-	ep         bmc.Endpoint
-	baseURL    string
-	systemPath string
-	httpClient *http.Client
-	sessions   *sessionCache
+	ep          bmc.Endpoint
+	baseURL     string
+	systemPath  string
+	httpClient  *http.Client
+	sessions    *sessionCache
+	maxRetries  int
+	baseBackoff time.Duration
 }
 
 // ParseEndpointAddress normalizes Metal3 BMO / Ironic Redfish addresses such as:
@@ -242,7 +245,9 @@ func (d *Driver) newClient(ep bmc.Endpoint) (*Client, error) {
 			Transport: tr,
 			Timeout:   timeout,
 		},
-		sessions: d.sessions,
+		sessions:    d.sessions,
+		maxRetries:  d.httpRetries,
+		baseBackoff: d.httpBackoff,
 	}, nil
 }
 
@@ -299,7 +304,63 @@ func (c *Client) ensureSession(ctx context.Context) (token string, useBasic bool
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body any, headers map[string]string, out any) (http.Header, int, error) {
-	return c.doAttempt(ctx, method, path, body, headers, out, true)
+	retries := c.maxRetries
+	if retries < 0 {
+		retries = 0
+	}
+	backoff := c.baseBackoff
+	if backoff <= 0 {
+		backoff = 200 * time.Millisecond
+	}
+
+	var (
+		hdr    http.Header
+		status int
+		err    error
+	)
+	for attempt := 0; attempt <= retries; attempt++ {
+		hdr, status, err = c.doAttempt(ctx, method, path, body, headers, out, true)
+		if err == nil {
+			return hdr, status, nil
+		}
+		if ctx.Err() != nil || attempt == retries || !isRetryableRedfishError(status, err) {
+			return hdr, status, err
+		}
+		wait := backoff << attempt
+		if wait > 5*time.Second {
+			wait = 5 * time.Second
+		}
+		if hdr != nil {
+			if ra := strings.TrimSpace(hdr.Get("Retry-After")); ra != "" {
+				if sec, convErr := strconv.Atoi(ra); convErr == nil && sec > 0 {
+					if d := time.Duration(sec) * time.Second; d < 5*time.Second {
+						wait = d
+					} else {
+						wait = 5 * time.Second
+					}
+				}
+			}
+		}
+		if sleepErr := sleepContext(ctx, wait); sleepErr != nil {
+			return hdr, status, sleepErr
+		}
+	}
+	return hdr, status, err
+}
+
+func isRetryableRedfishError(status int, err error) bool {
+	switch status {
+	case http.StatusTooManyRequests,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	case 0:
+		// Network / transport failure (EOF, TCP reset, transient timeout).
+		return err != nil
+	default:
+		return false
+	}
 }
 
 func (c *Client) doAttempt(ctx context.Context, method, path string, body any, headers map[string]string, out any, allowReauth bool) (http.Header, int, error) {

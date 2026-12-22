@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -63,6 +64,7 @@ func runServer() {
 		bmcDriver            = flag.String("bmc-driver", envOrDefault("MARTO_BMC_DRIVER", "redfish"), "BMC driver: 'redfish' (default, includes Dell iDRAC) or 'mock'")
 		mediaDir             = flag.String("media-dir", envOrDefault("MARTO_MEDIA_DIR", "./data/media"), "Directory for cached large OS/IPA images")
 		mediaBaseURL         = flag.String("media-base-url", envOrDefault("MARTO_MEDIA_BASE_URL", "http://localhost:6385/media"), "Externally reachable base URL for BMC virtual media mounts")
+		mediaCacheMaxBytes   = flag.Int64("media-cache-max-bytes", envOrDefaultInt64("MARTO_MEDIA_CACHE_MAX_BYTES", 10<<30), "Maximum cached OS/ISO image disk budget in bytes (0 = unlimited)")
 		ipaISO               = flag.String("ipa-iso", os.Getenv("MARTO_IPA_ISO"), "Default upstream IPA boot ISO URL for inspection/cleaning/deploy")
 		fastTrack            = flag.Bool("fast-track", envOrDefault("MARTO_FAST_TRACK", "true") == "true", "Reuse live heartbeating IPA ramdisk across inspection/cleaning/deploy")
 		heartbeatTimeout     = flag.Duration("heartbeat-timeout", 60*time.Second, "IPA agent heartbeat timeout")
@@ -117,9 +119,10 @@ func runServer() {
 		blobStore = bs
 	}
 	mediaMgr, err := media.NewManager(media.Config{
-		RootDir:   *mediaDir,
-		BaseURL:   *mediaBaseURL,
-		BlobStore: blobStore,
+		RootDir:       *mediaDir,
+		BaseURL:       *mediaBaseURL,
+		BlobStore:     blobStore,
+		MaxCacheBytes: *mediaCacheMaxBytes,
 	})
 	if err != nil {
 		logger.Error("failed to initialize media manager", "dir", *mediaDir, "err", err)
@@ -154,8 +157,14 @@ func runServer() {
 			os.Exit(1)
 		}
 		eng.SetDispatcher(riverDisp)
+		if err := eng.ClearStaleInFlight(ctx); err != nil {
+			logger.Warn("startup stale in-flight cleanup failed", "err", err)
+		}
 		logger.Info("durable River workflow engine started", "dialect", sqlStore.Dialect())
 	} else {
+		if err := eng.RecoverOnStartup(ctx); err != nil {
+			logger.Warn("startup node recovery failed", "err", err)
+		}
 		eng.StartPowerSync(ctx, *syncInterval)
 	}
 
@@ -187,6 +196,7 @@ func runServer() {
 		Addr:              *listenAddr,
 		Handler:           apiServer,
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	go func() {
@@ -330,6 +340,15 @@ func parseLogLevel(raw string) slog.Level {
 func envOrDefault(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
+	}
+	return fallback
+}
+
+func envOrDefaultInt64(key string, fallback int64) int64 {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			return n
+		}
 	}
 	return fallback
 }

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -143,8 +144,40 @@ func NewServer(st store.Store, eng *engine.Engine, cfg Config) *Server {
 	mux.HandleFunc("POST /v1/heartbeat/{id}", s.handleHeartbeat)
 	mux.HandleFunc("POST /v1/continue_inspection", s.handleContinueInspection)
 
-	s.handler = s.metricsMiddleware(s.basicAuthMiddleware(s.microversionMiddleware(mux)))
+	s.handler = s.metricsMiddleware(s.recoverMiddleware(s.maxBodyMiddleware(s.basicAuthMiddleware(s.microversionMiddleware(mux)))))
 	return s
+}
+
+const maxRequestBodyBytes = 16 << 20 // 16 MiB (accommodates configdrives & inspection payloads)
+
+func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				s.logger.Error("panic recovered in HTTP handler",
+					"method", r.Method,
+					"path", r.URL.Path,
+					"panic", rec,
+					"stack", string(debug.Stack()),
+				)
+				s.writeError(w, &domain.APIError{
+					StatusCode: http.StatusInternalServerError,
+					FaultCode:  "Server",
+					Message:    "internal server error",
+				})
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) maxBodyMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

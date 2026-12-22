@@ -78,6 +78,9 @@ func (w *provisionNodeWorker) Work(ctx context.Context, job *river.Job[Provision
 		NextState:   a.NextState,
 		TargetState: a.TargetState,
 	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	return nil
 }
 
@@ -93,6 +96,9 @@ func (w *agentWorkflowWorker) Timeout(_ *river.Job[AgentWorkflowArgs]) time.Dura
 func (w *agentWorkflowWorker) Work(ctx context.Context, job *river.Job[AgentWorkflowArgs]) error {
 	a := job.Args
 	w.eng.RunAgentWorkflow(ctx, a.NodeUUID, a.ExpectedState)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	return nil
 }
 
@@ -120,6 +126,7 @@ type RiverConfig struct {
 type RiverDispatcher struct {
 	driver riverdriver.Driver[*sql.Tx]
 	client *river.Client[*sql.Tx]
+	store  store.Store
 	logger *slog.Logger
 
 	mu         sync.Mutex
@@ -189,9 +196,11 @@ func NewRiverDispatcher(st store.SQLBacked, eng *engine.Engine, cfg RiverConfig)
 		return nil, fmt.Errorf("create river client (%s): %w", st.Dialect(), err)
 	}
 
+	nodeStore, _ := st.(store.Store)
 	return &RiverDispatcher{
 		driver:     drv,
 		client:     client,
+		store:      nodeStore,
 		logger:     cfg.Logger,
 		activeJobs: make(map[string]int64),
 	}, nil
@@ -227,6 +236,26 @@ func (d *RiverDispatcher) Client() *river.Client[*sql.Tx] {
 	return d.client
 }
 
+func (d *RiverDispatcher) recordActiveJob(ctx context.Context, nodeUUID string, jobID int64) {
+	d.mu.Lock()
+	d.activeJobs[nodeUUID] = jobID
+	d.mu.Unlock()
+	if d.store == nil {
+		return
+	}
+	node, err := d.store.GetNode(ctx, nodeUUID)
+	if err != nil {
+		return
+	}
+	if node.DriverInternalInfo == nil {
+		node.DriverInternalInfo = map[string]any{}
+	}
+	node.DriverInternalInfo["active_river_job_id"] = jobID
+	if err := d.store.UpdateNode(ctx, node); err != nil {
+		d.logger.Warn("failed to persist active_river_job_id", "node_uuid", nodeUUID, "job_id", jobID, "err", err)
+	}
+}
+
 func (d *RiverDispatcher) EnqueueProvision(ctx context.Context, task engine.ProvisionTask) error {
 	res, err := d.client.Insert(ctx, ProvisionNodeArgs{
 		NodeUUID:    task.NodeUUID,
@@ -237,9 +266,7 @@ func (d *RiverDispatcher) EnqueueProvision(ctx context.Context, task engine.Prov
 	if err != nil {
 		return fmt.Errorf("enqueue river provision job: %w", err)
 	}
-	d.mu.Lock()
-	d.activeJobs[task.NodeUUID] = res.Job.ID
-	d.mu.Unlock()
+	d.recordActiveJob(ctx, task.NodeUUID, res.Job.ID)
 	return nil
 }
 
@@ -251,9 +278,7 @@ func (d *RiverDispatcher) EnqueueAgentWorkflow(ctx context.Context, task engine.
 	if err != nil {
 		return fmt.Errorf("enqueue river agent workflow job: %w", err)
 	}
-	d.mu.Lock()
-	d.activeJobs[task.NodeUUID] = res.Job.ID
-	d.mu.Unlock()
+	d.recordActiveJob(ctx, task.NodeUUID, res.Job.ID)
 	return nil
 }
 
@@ -262,7 +287,20 @@ func (d *RiverDispatcher) CancelNode(ctx context.Context, nodeUUID string) error
 	jobID, ok := d.activeJobs[nodeUUID]
 	delete(d.activeJobs, nodeUUID)
 	d.mu.Unlock()
-	if !ok {
+
+	if !ok && d.store != nil {
+		if node, err := d.store.GetNode(ctx, nodeUUID); err == nil && node.DriverInternalInfo != nil {
+			switch v := node.DriverInternalInfo["active_river_job_id"].(type) {
+			case int64:
+				jobID, ok = v, true
+			case float64:
+				jobID, ok = int64(v), true
+			}
+			delete(node.DriverInternalInfo, "active_river_job_id")
+			_ = d.store.UpdateNode(ctx, node)
+		}
+	}
+	if !ok || jobID <= 0 {
 		return nil
 	}
 	_, err := d.client.JobCancel(ctx, jobID)

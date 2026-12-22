@@ -193,39 +193,96 @@ func (e *Engine) waitForBMCJob(ctx context.Context, node *domain.Node, ep bmc.En
 
 	// Persist active job ID so RecoverOnStartup can resume if marto restarts.
 	node.DriverInternalInfo["active_bmc_job_id"] = job.ID
-	_ = e.store.UpdateNode(ctx, node)
+	if err := e.store.UpdateNode(ctx, node); err != nil {
+		e.logger.Warn("failed to persist active_bmc_job_id", "node_uuid", node.UUID, "job_id", job.ID, "err", err)
+	}
 	defer func() {
 		delete(node.DriverInternalInfo, "active_bmc_job_id")
 	}()
 
 	if job.RebootNeed {
-		_ = e.driver.SetPowerState(ctx, ep, "rebooting")
+		if err := e.driver.SetPowerState(ctx, ep, "rebooting"); err != nil {
+			e.logger.Warn("reboot for BMC job failed (will continue polling)", "node_uuid", node.UUID, "job_id", job.ID, "err", err)
+		}
 	}
 
 	pollInterval := e.jobPollInterval
 	if pollInterval <= 0 {
 		pollInterval = 3 * time.Second
 	}
+	jobTimeout := e.jobTimeout
+	if jobTimeout <= 0 {
+		jobTimeout = 30 * time.Minute
+	}
+	maxErrs := e.maxPollErrors
+	if maxErrs <= 0 {
+		maxErrs = 20
+	}
+
+	pollCtx, cancel := context.WithTimeout(ctx, jobTimeout)
+	defer cancel()
+
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 
+	consecutiveErrs := 0
 	for {
-		status, err := e.driver.PollJob(ctx, ep, job.ID)
+		status, err := e.driver.PollJob(pollCtx, ep, job.ID)
 		if err != nil {
-			return err
-		}
-		switch strings.ToLower(status.State) {
-		case "completed", "ok":
-			return nil
-		case "failed", "completedwitherrors", "exception", "killed":
-			return fmt.Errorf("bmc job %s failed (%s): %s", job.ID, status.State, status.Message)
+			if pollCtx.Err() != nil {
+				return fmt.Errorf("bmc job %s timed out or cancelled: %w", job.ID, pollCtx.Err())
+			}
+			consecutiveErrs++
+			e.logger.Warn("transient error polling BMC job (will retry)",
+				"node_uuid", node.UUID,
+				"job_id", job.ID,
+				"consecutive_errors", consecutiveErrs,
+				"max_errors", maxErrs,
+				"err", err,
+			)
+			if consecutiveErrs >= maxErrs {
+				return fmt.Errorf("bmc job %s failed after %d consecutive poll errors: %w", job.ID, consecutiveErrs, err)
+			}
+		} else {
+			consecutiveErrs = 0
+			switch strings.ToLower(status.State) {
+			case "completed", "ok":
+				return nil
+			case "failed", "completedwitherrors", "exception", "killed":
+				return fmt.Errorf("bmc job %s failed (%s): %s", job.ID, status.State, status.Message)
+			}
 		}
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-pollCtx.Done():
+			return fmt.Errorf("bmc job %s timed out or cancelled: %w", job.ID, pollCtx.Err())
 		case <-ticker.C:
 		}
 	}
+}
+
+// ClearStaleInFlight clears stale agent_work_in_flight flags on wait-state nodes
+// during startup (safe under River HA because it does not cancel active River jobs).
+func (e *Engine) ClearStaleInFlight(ctx context.Context) error {
+	nodes, err := e.store.ListNodes(ctx, store.NodeFilter{})
+	if err != nil {
+		return err
+	}
+	for _, n := range nodes {
+		switch n.ProvisionState {
+		case domain.StateWaitCallback, domain.StateCleanWait, domain.StateInspectWait, domain.StateServiceWait:
+			if _, ok := n.DriverInternalInfo["agent_work_in_flight"]; ok {
+				unlock := e.lockNode(n.UUID)
+				if current, err := e.store.GetNode(ctx, n.UUID); err == nil {
+					delete(current.DriverInternalInfo, "agent_work_in_flight")
+					if err := e.store.UpdateNode(ctx, current); err != nil {
+						e.logger.Warn("failed to clear stale agent_work_in_flight", "node_uuid", current.UUID, "err", err)
+					}
+				}
+				unlock()
+			}
+		}
+	}
+	return nil
 }
 
 // RecoverOnStartup reconciles nodes that were mid-transition when marto restarted.

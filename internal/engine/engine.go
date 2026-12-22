@@ -25,6 +25,11 @@ type ProvisionRequest struct {
 	ServiceSteps []domain.Step        `json:"service_steps,omitempty"`
 }
 
+type refMutex struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // Engine owns node lifecycle orchestration, per-node locking, async provision
 // transitions, and periodic power/health synchronization.
 type Engine struct {
@@ -36,11 +41,13 @@ type Engine struct {
 	dispatcher      Dispatcher
 	deploySem       chan struct{}
 	jobPollInterval time.Duration
+	jobTimeout      time.Duration
+	maxPollErrors   int
 	metrics         *telemetry.Metrics
 	logger          *slog.Logger
 
 	locksMu   sync.Mutex
-	nodeLocks map[string]*sync.Mutex
+	nodeLocks map[string]*refMutex
 
 	tasksMu     sync.Mutex
 	activeTasks map[string]context.CancelFunc
@@ -67,6 +74,17 @@ func (e *Engine) SetJobPollInterval(d time.Duration) {
 	e.jobPollInterval = d
 }
 
+// SetJobTimeout configures the maximum duration waitForBMCJob waits for an async BMC job.
+func (e *Engine) SetJobTimeout(d time.Duration) {
+	e.jobTimeout = d
+}
+
+// SetMaxPollErrors configures how many consecutive transient PollJob errors are tolerated
+// (e.g. during an iDRAC reboot blackout) before failing the BMC job.
+func (e *Engine) SetMaxPollErrors(n int) {
+	e.maxPollErrors = n
+}
+
 func New(st store.Store, drv bmc.Driver, metrics *telemetry.Metrics, logger *slog.Logger) *Engine {
 	if logger == nil {
 		logger = slog.Default()
@@ -76,7 +94,7 @@ func New(st store.Store, drv bmc.Driver, metrics *telemetry.Metrics, logger *slo
 		driver:      drv,
 		metrics:     metrics,
 		logger:      logger,
-		nodeLocks:   make(map[string]*sync.Mutex),
+		nodeLocks:   make(map[string]*refMutex),
 		activeTasks: make(map[string]context.CancelFunc),
 	}
 }
@@ -88,14 +106,24 @@ func (e *Engine) SetMediaService(m media.Service) {
 
 func (e *Engine) lockNode(uuid string) func() {
 	e.locksMu.Lock()
-	mu, ok := e.nodeLocks[uuid]
+	entry, ok := e.nodeLocks[uuid]
 	if !ok {
-		mu = &sync.Mutex{}
-		e.nodeLocks[uuid] = mu
+		entry = &refMutex{}
+		e.nodeLocks[uuid] = entry
 	}
+	entry.refs++
 	e.locksMu.Unlock()
-	mu.Lock()
-	return mu.Unlock
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		e.locksMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(e.nodeLocks, uuid)
+		}
+		e.locksMu.Unlock()
+	}
 }
 
 // Wait drains any in-flight asynchronous node tasks (used on graceful shutdown & tests).
@@ -234,6 +262,9 @@ func (e *Engine) ChangeProvisionState(ctx context.Context, ident string, req Pro
 	node.UpdatedAt = &now
 	node.ProvisionUpdatedAt = &now
 
+	if node.DriverInternalInfo == nil {
+		node.DriverInternalInfo = map[string]any{}
+	}
 	if hasConfigDrive(req.ConfigDrive) {
 		node.DriverInternalInfo["configdrive_present"] = true
 		if e.media != nil {
@@ -343,6 +374,14 @@ func (e *Engine) RunProvisionTask(ctx context.Context, nodeUUID string, verb dom
 	}
 	if ctx.Err() != nil {
 		return
+	}
+	// Idempotency guard for River retries: skip if the node already moved past NextState
+	// (e.g. completed by a previous attempt or aborted via VerbAbort).
+	if tr.NextState != "" && node.ProvisionState != tr.NextState {
+		return
+	}
+	if node.DriverInternalInfo == nil {
+		node.DriverInternalInfo = map[string]any{}
 	}
 
 	ep := EndpointFromNode(node)
@@ -465,6 +504,7 @@ func (e *Engine) RunProvisionTask(ctx context.Context, nodeUUID string, verb dom
 		return
 	}
 
+	delete(node.DriverInternalInfo, "active_river_job_id")
 	now := time.Now().UTC()
 	node.UpdatedAt = &now
 	node.ProvisionUpdatedAt = &now
@@ -487,7 +527,9 @@ func (e *Engine) RunProvisionTask(ctx context.Context, nodeUUID string, verb dom
 		e.logger.Info("provision task completed", "node_uuid", nodeUUID, "state", node.ProvisionState)
 	}
 
-	_ = e.store.UpdateNode(ctx, node)
+	if err := e.store.UpdateNode(ctx, node); err != nil {
+		e.logger.Error("failed to persist provision task state", "node_uuid", nodeUUID, "state", node.ProvisionState, "err", err)
+	}
 }
 
 func (e *Engine) deployNode(ctx context.Context, node *domain.Node, ep bmc.Endpoint) error {

@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -24,26 +25,34 @@ import (
 	"github.com/oliver-frommel/marto/internal/store"
 )
 
+type refLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // Manager implements Service: streaming HTTP image cache, pure-Go ISO9660
 // configdrive builder, and embedded HTTP(S) virtual media file server.
 // When BlobStore is configured, per-node ISOs (configdrive.iso, boot.iso) are
 // stored in SQLite/PostgreSQL so any stateless replica can serve them with HTTP Range support.
 type Manager struct {
-	rootDir    string
-	baseURL    string
-	httpClient *http.Client
-	blobStore  store.MediaBlobStore
+	rootDir       string
+	baseURL       string
+	httpClient    *http.Client
+	blobStore     store.MediaBlobStore
+	maxCacheBytes int64
 
 	mu       sync.Mutex
-	inFlight map[string]*sync.Mutex
+	inFlight map[string]*refLock
+	evictMu  sync.Mutex
 }
 
 // Config configures the Media Manager.
 type Config struct {
-	RootDir    string               // Local directory for cached large OS/IPA images
-	BaseURL    string               // Externally reachable URL prefix BMCs mount from (e.g. https://10.0.0.5:6385/media)
-	HTTPClient *http.Client         // Optional custom HTTP client for downloading upstream images
-	BlobStore  store.MediaBlobStore // Optional DB blob store for stateless multi-replica node ISOs
+	RootDir       string               // Local directory for cached large OS/IPA images
+	BaseURL       string               // Externally reachable URL prefix BMCs mount from (e.g. https://10.0.0.5:6385/media)
+	HTTPClient    *http.Client         // Optional custom HTTP client for downloading upstream images
+	BlobStore     store.MediaBlobStore // Optional DB blob store for stateless multi-replica node ISOs
+	MaxCacheBytes int64                // Optional LRU disk quota for cached images (0 = unlimited)
 }
 
 func NewManager(cfg Config) (*Manager, error) {
@@ -60,11 +69,12 @@ func NewManager(cfg Config) (*Manager, error) {
 		client = &http.Client{Timeout: 30 * time.Minute}
 	}
 	return &Manager{
-		rootDir:    cfg.RootDir,
-		baseURL:    strings.TrimRight(cfg.BaseURL, "/"),
-		httpClient: client,
-		blobStore:  cfg.BlobStore,
-		inFlight:   make(map[string]*sync.Mutex),
+		rootDir:       cfg.RootDir,
+		baseURL:       strings.TrimRight(cfg.BaseURL, "/"),
+		httpClient:    client,
+		blobStore:     cfg.BlobStore,
+		maxCacheBytes: cfg.MaxCacheBytes,
+		inFlight:      make(map[string]*refLock),
 	}, nil
 }
 
@@ -135,16 +145,27 @@ func (m *Manager) lockKey(key string) func() {
 	m.mu.Lock()
 	l, ok := m.inFlight[key]
 	if !ok {
-		l = &sync.Mutex{}
+		l = &refLock{}
 		m.inFlight[key] = l
 	}
+	l.refs++
 	m.mu.Unlock()
-	l.Lock()
-	return l.Unlock
+
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		m.mu.Lock()
+		l.refs--
+		if l.refs == 0 {
+			delete(m.inFlight, key)
+		}
+		m.mu.Unlock()
+	}
 }
 
 // EnsureCachedImage downloads sourceURL into the local disk cache, verifies its
-// checksum if provided, and returns the URL served to the BMC.
+// checksum if provided, enforces LRU eviction when MaxCacheBytes > 0, and returns
+// the URL served to the BMC.
 func (m *Manager) EnsureCachedImage(ctx context.Context, sourceURL, checksum, checksumAlgo string) (string, error) {
 	if sourceURL == "" {
 		return "", fmt.Errorf("image source URL is empty")
@@ -163,6 +184,8 @@ func (m *Manager) EnsureCachedImage(ctx context.Context, sourceURL, checksum, ch
 	defer unlock()
 
 	if _, err := os.Stat(destPath); err == nil {
+		now := time.Now()
+		_ = os.Chtimes(destPath, now, now)
 		return m.baseURL + "/images/" + fileName, nil
 	}
 
@@ -217,7 +240,62 @@ func (m *Manager) EnsureCachedImage(ctx context.Context, sourceURL, checksum, ch
 	if err := os.Rename(tmpPath, destPath); err != nil {
 		return "", err
 	}
+	if m.maxCacheBytes > 0 {
+		m.evictCache(fileName)
+	}
 	return m.baseURL + "/images/" + fileName, nil
+}
+
+func (m *Manager) evictCache(keepFileName string) {
+	m.evictMu.Lock()
+	defer m.evictMu.Unlock()
+
+	imgDir := filepath.Join(m.rootDir, "images")
+	entries, err := os.ReadDir(imgDir)
+	if err != nil {
+		return
+	}
+	type cachedFile struct {
+		name    string
+		path    string
+		size    int64
+		modTime time.Time
+	}
+	var files []cachedFile
+	var total int64
+	for _, e := range entries {
+		if e.IsDir() || strings.HasSuffix(e.Name(), ".tmp") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		total += info.Size()
+		files = append(files, cachedFile{
+			name:    e.Name(),
+			path:    filepath.Join(imgDir, e.Name()),
+			size:    info.Size(),
+			modTime: info.ModTime(),
+		})
+	}
+	if total <= m.maxCacheBytes {
+		return
+	}
+	sort.Slice(files, func(i, j int) bool {
+		return files[i].modTime.Before(files[j].modTime)
+	})
+	for _, f := range files {
+		if total <= m.maxCacheBytes {
+			break
+		}
+		if f.name == keepFileName {
+			continue
+		}
+		if err := os.Remove(f.path); err == nil {
+			total -= f.size
+		}
+	}
 }
 
 // BuildConfigDriveISO writes a cloud-init config-2 ISO9660 image for nodeUUID

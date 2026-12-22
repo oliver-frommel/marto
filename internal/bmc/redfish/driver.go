@@ -22,6 +22,8 @@ type Driver struct {
 	timeout        time.Duration
 	verifyRetries  int
 	verifyInterval time.Duration
+	httpRetries    int
+	httpBackoff    time.Duration
 	bmcResetWait   time.Duration
 }
 
@@ -48,6 +50,19 @@ func WithVerifyPolicy(retries int, interval time.Duration) Option {
 	}
 }
 
+// WithHTTPBackoff configures transient Redfish HTTP retry count and base backoff
+// (for 429/502/503/504 and transient network/EOF errors).
+func WithHTTPBackoff(retries int, base time.Duration) Option {
+	return func(d *Driver) {
+		if retries >= 0 {
+			d.httpRetries = retries
+		}
+		if base > 0 {
+			d.httpBackoff = base
+		}
+	}
+}
+
 // WithBMCResetWait sets how long to pause after triggering a Manager.Reset recovery.
 func WithBMCResetWait(wait time.Duration) Option {
 	return func(d *Driver) { d.bmcResetWait = wait }
@@ -60,6 +75,8 @@ func New(opts ...Option) *Driver {
 		timeout:        30 * time.Second,
 		verifyRetries:  3,
 		verifyInterval: 2 * time.Second,
+		httpRetries:    3,
+		httpBackoff:    200 * time.Millisecond,
 		bmcResetWait:   90 * time.Second,
 	}
 	for _, opt := range opts {
