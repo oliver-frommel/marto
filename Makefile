@@ -8,7 +8,7 @@ GO_LDFLAGS ?= -linkmode=external
 endif
 BUILD_LDFLAGS := $(GO_LDFLAGS) -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 
-.PHONY: all build build-agent build-sim test test-race vet fmt run clean
+.PHONY: all build build-agent build-sim build-iso test test-race vet fmt run clean
 
 all: vet test build build-agent build-sim
 
@@ -18,11 +18,15 @@ build:
 
 build-agent:
 	@mkdir -p bin
-	go build -ldflags="$(GO_LDFLAGS)" -o bin/marto-agent ./cmd/marto-agent
+	go build -ldflags="$(BUILD_LDFLAGS)" -o bin/marto-agent ./cmd/marto-agent
 
 build-sim:
 	@mkdir -p bin
-	go build -ldflags="$(GO_LDFLAGS)" -o bin/idrac-sim ./cmd/idrac-sim
+	go build -ldflags="$(BUILD_LDFLAGS)" -o bin/idrac-sim ./cmd/idrac-sim
+
+build-iso:
+	@mkdir -p bin
+	docker build --output type=local,dest=./bin -f deploy/ramdisk/Containerfile.iso .
 
 test:
 	go test -ldflags="$(GO_LDFLAGS)" -v ./...

@@ -242,26 +242,38 @@ func (e *Engine) bootIPARamdisk(ctx context.Context, node *domain.Node, ep bmc.E
 		return nil
 	}
 
-	isoURL, _ := node.DriverInfo["deploy_iso"].(string)
-	if isoURL == "" {
-		isoURL = e.agentCfg.DefaultIPAISO
+	baseISO, _ := node.DriverInfo["deploy_iso"].(string)
+	if baseISO == "" {
+		baseISO = e.agentCfg.DefaultIPAISO
 	}
-	if isoURL == "" && e.media != nil {
+
+	isoURL := baseISO
+	if e.media != nil {
+		var netDataBytes []byte
+		if len(node.NetworkData) > 0 {
+			netDataBytes, _ = json.Marshal(node.NetworkData)
+		}
+		kargs := []string{
+			"ipa-api-url=" + e.agentCfg.APIURL,
+			"marto-node-uuid=" + node.UUID,
+		}
+		if node.ProvisionState == domain.StateInspecting {
+			kargs = append(kargs, "ipa-inspection-collectors=default,extra-hardware,logs")
+		}
 		built, err := e.media.BuildBootISO(ctx, media.BootISOOptions{
-			NodeUUID: node.UUID,
-			APIURL:   e.agentCfg.APIURL,
-			KernelArgs: []string{
-				"ipa-api-url=" + e.agentCfg.APIURL,
-				"ipa-inspection-collectors=default,extra-hardware,logs",
-			},
+			BaseISOURL:  baseISO,
+			NodeUUID:    node.UUID,
+			APIURL:      e.agentCfg.APIURL,
+			KernelArgs:  kargs,
+			NetworkData: netDataBytes,
 		})
 		if err != nil {
-			return fmt.Errorf("build IPA boot ISO: %w", err)
+			return fmt.Errorf("build ramdisk boot ISO: %w", err)
 		}
 		isoURL = built
 	}
 	if isoURL == "" {
-		return fmt.Errorf("no IPA boot ISO configured (set driver_info.deploy_iso or --ipa-iso)")
+		return fmt.Errorf("no ramdisk boot ISO configured (set driver_info.deploy_iso or --ipa-iso)")
 	}
 
 	// Issue fresh agent token for this boot session.

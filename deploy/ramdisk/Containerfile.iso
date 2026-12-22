@@ -1,0 +1,92 @@
+# syntax=docker/dockerfile:1
+# Builds a real dual-boot (UEFI + Legacy BIOS El Torito) marto-agent.iso containing:
+#   - Alpine linux-lts kernel (Dell PowerEdge PERC/NVMe/NIC + QEMU/VirtIO drivers)
+#   - Minimal initramfs with static Go marto-agent binary
+#   - GRUB hybrid BIOS+UEFI bootloader with a 4 KiB MARTO_CMDLINE patch slot
+#   - /marto/config.json with a 64 KiB MARTO_BOOT_CONFIG_V1 patch slot
+#
+# Extract the resulting ISO directly to ./bin/marto-agent.iso with:
+#   docker build --output type=local,dest=./bin -f deploy/ramdisk/Containerfile.iso .
+
+FROM golang:1.26 AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/marto-agent ./cmd/marto-agent
+
+FROM alpine:3.21 AS rootfs
+RUN apk add --no-cache \
+    linux-lts \
+    busybox-static \
+    kmod \
+    iproute2 \
+    efibootmgr \
+    util-linux \
+    parted \
+    e2fsprogs \
+    ca-certificates \
+    cpio \
+    gzip
+
+# Copy kernel out before building initramfs, and prune desktop/sound/GPU/wireless
+# kernel modules to keep the ramdisk fast (~40-50 MB total ISO) while retaining
+# all server NIC, RAID, SCSI, NVMe, VirtIO, and filesystem modules.
+RUN mkdir -p /out && \
+    cp /boot/vmlinuz-lts /out/vmlinuz && \
+    rm -rf /boot/* /var/cache/apk/* /usr/share/doc /usr/share/man && \
+    for dir in sound gpu media wireless bluetooth input hid/usbhid; do \
+      rm -rf /lib/modules/*/kernel/drivers/"$dir" 2>/dev/null || true; \
+    done && \
+    KVER=$(ls /lib/modules | head -n1) && \
+    depmod -a "$KVER"
+
+COPY --from=builder /out/marto-agent /usr/local/bin/marto-agent
+COPY deploy/ramdisk/init.sh /init
+RUN chmod +x /init /usr/local/bin/marto-agent
+
+# Pack initramfs.gz excluding /out and virtual mountpoints.
+RUN find / -xdev \
+      -not -path '/out*' \
+      -not -path '/proc*' \
+      -not -path '/sys*' \
+      -not -path '/dev*' \
+      -not -path '/.dockerenv' \
+      -print0 | cpio --null -ov --format=newc 2>/dev/null | gzip -9 > /out/initramfs.gz
+
+FROM alpine:3.21 AS iso
+RUN apk add --no-cache grub grub-bios grub-efi xorriso mtools
+
+RUN mkdir -p /iso/boot/grub /iso/marto
+COPY --from=rootfs /out/vmlinuz /iso/boot/vmlinuz
+COPY --from=rootfs /out/initramfs.gz /iso/boot/initramfs.gz
+
+# Generate GRUB config with an exact 4096-byte MARTO_CMDLINE patch slot and
+# /marto/config.json with an exact 65536-byte MARTO_BOOT_CONFIG_V1 patch slot.
+# marto patches these slots via zero-copy byte-range overlays at HTTP serve time.
+RUN awk 'BEGIN { \
+      print "set timeout=1"; \
+      print "set default=0"; \
+      print "serial --unit=0 --speed=115200 --word=8 --parity=no --stop=1"; \
+      print "terminal_input console serial"; \
+      print "terminal_output console serial"; \
+      print "# MARTO_CMDLINE_BEGIN"; \
+      line = "set marto_extra_args=\"\""; \
+      printf "%s", line; \
+      for (i = length(line); i < 4096; i++) printf " "; \
+      printf "\n# MARTO_CMDLINE_END\n"; \
+      print "menuentry \"marto-agent\" {"; \
+      print "  linux /boot/vmlinuz quiet console=tty0 console=ttyS0,115200n8 $marto_extra_args"; \
+      print "  initrd /boot/initramfs.gz"; \
+      print "}"; \
+    }' > /iso/boot/grub/grub.cfg && \
+    awk 'BEGIN { \
+      hdr = "{\"marto_config_magic\":\"MARTO_BOOT_CONFIG_V1\",\"slot_bytes\":65536}"; \
+      printf "%s", hdr; \
+      for (i = length(hdr); i < 65535; i++) printf " "; \
+      printf "\n"; \
+    }' > /iso/marto/config.json && \
+    grub-mkrescue -o /marto-agent.iso /iso -- -volid MARTO-AGENT
+
+FROM scratch AS export
+COPY --from=iso /marto-agent.iso /marto-agent.iso

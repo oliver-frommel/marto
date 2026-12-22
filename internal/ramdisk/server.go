@@ -21,6 +21,7 @@ import (
 type Config struct {
 	APIURL           string            // marto control plane base URL (e.g. https://marto:6385)
 	CallbackURL      string            // This ramdisk's reachable URL (e.g. http://<node-ip>:9999)
+	NodeUUID         string            // Optional pre-populated node UUID (from marto-node-uuid / config.json)
 	SysRoot          string            // Default "/" (override in unit tests)
 	DeviceOverride   string            // Optional block device path override for tests
 	InspectOnStartup bool              // POST /v1/continue_inspection on boot
@@ -65,6 +66,7 @@ func NewAgent(cfg Config) *Agent {
 		diskOps:      diskOps,
 		httpCli:      cfg.HTTPClient,
 		logger:       cfg.Logger,
+		nodeUUID:     cfg.NodeUUID,
 		heartbeatSec: 60,
 	}
 

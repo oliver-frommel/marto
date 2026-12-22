@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -70,24 +71,64 @@ func NewManager(cfg Config) (*Manager, error) {
 // Handler returns an http.Handler serving cached images and per-node ISOs.
 // Per-node ISOs (/nodes/{uuid}/{file}) are served directly from BlobStore when
 // configured (with HTTP Range support via http.ServeContent for Dell iDRAC virtual media),
+// supporting zero-copy boot.iso overlays over a shared base marto-agent.iso,
 // falling back to local disk otherwise.
 func (m *Manager) Handler() http.Handler {
 	fs := http.FileServer(http.Dir(m.rootDir))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		clean := strings.TrimPrefix(r.URL.Path, "/")
-		if m.blobStore != nil && strings.HasPrefix(clean, "nodes/") {
+		if strings.HasPrefix(clean, "nodes/") {
 			parts := strings.Split(strings.TrimPrefix(clean, "nodes/"), "/")
 			if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
-				data, err := m.blobStore.GetNodeMedia(r.Context(), parts[0], parts[1])
-				if err == nil {
-					w.Header().Set("Content-Type", "application/octet-stream")
-					http.ServeContent(w, r, parts[1], time.Time{}, bytes.NewReader(data))
+				nodeUUID, fileName := parts[0], parts[1]
+				if fileName == "boot.iso" && m.serveBootOverlay(w, r, nodeUUID) {
 					return
+				}
+				if m.blobStore != nil {
+					data, err := m.blobStore.GetNodeMedia(r.Context(), nodeUUID, fileName)
+					if err == nil {
+						w.Header().Set("Content-Type", "application/octet-stream")
+						http.ServeContent(w, r, fileName, time.Time{}, bytes.NewReader(data))
+						return
+					}
 				}
 			}
 		}
 		fs.ServeHTTP(w, r)
 	})
+}
+
+func (m *Manager) serveBootOverlay(w http.ResponseWriter, r *http.Request, nodeUUID string) bool {
+	var raw []byte
+	if m.blobStore != nil {
+		if data, err := m.blobStore.GetNodeMedia(r.Context(), nodeUUID, "boot-overlay.json"); err == nil {
+			raw = data
+		}
+	}
+	if len(raw) == 0 {
+		if data, err := os.ReadFile(filepath.Join(m.rootDir, "nodes", nodeUUID, "boot-overlay.json")); err == nil {
+			raw = data
+		}
+	}
+	if len(raw) == 0 {
+		return false
+	}
+	var ov BootISOOverlay
+	if err := json.Unmarshal(raw, &ov); err != nil || ov.BasePath == "" {
+		return false
+	}
+	f, err := os.Open(ov.BasePath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	http.ServeContent(w, r, "boot.iso", info.ModTime(), NewOverlayReader(f, info.Size(), ov.Patches))
+	return true
 }
 
 func (m *Manager) lockKey(key string) func() {
@@ -282,9 +323,60 @@ func ParseConfigDrive(raw any) (ConfigDriveInput, error) {
 	}
 }
 
-// BuildBootISO prepares per-node IPA boot media with embedded cmdline, TLS CA,
+// BuildBootISO prepares per-node ramdisk boot media with embedded cmdline, TLS CA,
 // and optional static network_data.json (for zero-DHCP virtual media boot).
+//
+// When opts.BaseISOURL points to a bootable marto-agent.iso (either a local path or
+// an HTTP(S) URL), marto caches the base ISO once and writes a tiny per-node overlay
+// manifest so /media/nodes/{uuid}/boot.iso streams a real El Torito BIOS+UEFI bootable
+// ISO with per-node cmdline & /marto/config.json patched in-place (zero disk duplication).
+// If BaseISOURL points to a stock upstream IPA ISO without marto patch slots, it serves
+// the cached IPA ISO directly. When BaseISOURL is empty, it falls back to building a
+// minimal data ISO9660 image.
 func (m *Manager) BuildBootISO(ctx context.Context, opts BootISOOptions) (string, error) {
+	if baseRef := strings.TrimSpace(opts.BaseISOURL); baseRef != "" {
+		basePath, cachedURL, err := m.resolveBaseBootISO(ctx, baseRef)
+		if err != nil {
+			return "", fmt.Errorf("resolve base boot ISO %q: %w", baseRef, err)
+		}
+		slots, err := InspectBootISO(basePath)
+		if err == nil {
+			patches, err := BuildBootISOPatches(slots, opts)
+			if err != nil {
+				return "", err
+			}
+			ovBytes, err := json.Marshal(BootISOOverlay{
+				BasePath: basePath,
+				Patches:  patches,
+			})
+			if err != nil {
+				return "", err
+			}
+			if m.blobStore != nil {
+				if err := m.blobStore.SaveNodeMedia(ctx, opts.NodeUUID, "boot-overlay.json", ovBytes); err != nil {
+					return "", err
+				}
+				return m.baseURL + "/nodes/" + opts.NodeUUID + "/boot.iso", nil
+			}
+			nodeDir := filepath.Join(m.rootDir, "nodes", opts.NodeUUID)
+			if err := os.MkdirAll(nodeDir, 0o755); err != nil {
+				return "", err
+			}
+			if err := os.WriteFile(filepath.Join(nodeDir, "boot-overlay.json"), ovBytes, 0o644); err != nil {
+				return "", err
+			}
+			return m.baseURL + "/nodes/" + opts.NodeUUID + "/boot.iso", nil
+		}
+		if !errors.Is(err, ErrNoPatchSlots) {
+			return "", fmt.Errorf("inspect base boot ISO: %w", err)
+		}
+		// Stock upstream IPA ISO (no marto patch slots): serve cached image directly.
+		if cachedURL != "" {
+			return cachedURL, nil
+		}
+		return baseRef, nil
+	}
+
 	files := []ISOFile{
 		{Path: "ipa/cmdline", Content: []byte(strings.Join(opts.KernelArgs, " "))},
 	}
@@ -312,6 +404,28 @@ func (m *Manager) BuildBootISO(ctx context.Context, opts BootISOOptions) (string
 		return "", err
 	}
 	return m.baseURL + "/nodes/" + opts.NodeUUID + "/boot.iso", nil
+}
+
+func (m *Manager) resolveBaseBootISO(ctx context.Context, ref string) (localPath, servedURL string, err error) {
+	if strings.HasPrefix(ref, "file://") {
+		p := strings.TrimPrefix(ref, "file://")
+		if _, err := os.Stat(p); err != nil {
+			return "", "", err
+		}
+		return p, "", nil
+	}
+	if !strings.HasPrefix(ref, "http://") && !strings.HasPrefix(ref, "https://") {
+		if _, err := os.Stat(ref); err != nil {
+			return "", "", err
+		}
+		return ref, "", nil
+	}
+	servedURL, err = m.EnsureCachedImage(ctx, ref, "", "")
+	if err != nil {
+		return "", "", err
+	}
+	fileName := strings.TrimPrefix(servedURL, m.baseURL+"/images/")
+	return filepath.Join(m.rootDir, "images", fileName), servedURL, nil
 }
 
 // CleanupNodeMedia removes temporary configdrive and boot ISOs from BlobStore and disk.

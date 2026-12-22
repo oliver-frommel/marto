@@ -10,8 +10,9 @@ type ConfigDriveInput struct {
 	RawISO      []byte // Pre-built ISO9660/gzipped payload if provided directly by BMO
 }
 
-// BootISOOptions configures per-node dynamic IPA virtual media ISO creation.
+// BootISOOptions configures per-node dynamic IPA / marto-agent virtual media ISO creation.
 type BootISOOptions struct {
+	BaseISOURL  string   // Optional base bootable ISO URL or local file path (e.g. marto-agent.iso)
 	NodeUUID    string
 	APIURL      string
 	KernelArgs  []string

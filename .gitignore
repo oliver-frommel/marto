@@ -3,5 +3,6 @@ bin/
 *.db-shm
 *.db-wal
 *.iso
+!Containerfile.iso
 coverage.out
 .DS_Store
