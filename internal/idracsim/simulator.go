@@ -159,19 +159,109 @@ func (s *Simulator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"Id":           "System.Embedded.1",
 			"Manufacturer": "Dell Inc.",
 			"Model":        s.model,
+			"SerialNumber": "SVCTAG1",
+			"HostName":     "r650-node-1",
+			"BiosVersion":  s.firmware["BIOS"],
 			"PowerState":   s.powerState,
 			"Status":       map[string]string{"State": "Enabled", "Health": "OK", "HealthRollup": s.healthRollup},
+			"ProcessorSummary": map[string]any{
+				"Count":                 2,
+				"LogicalProcessorCount": 64,
+				"Model":                 "Intel(R) Xeon(R) Gold 6338 CPU @ 2.00GHz",
+			},
+			"MemorySummary": map[string]any{
+				"TotalSystemMemoryGiB": 256,
+			},
 			"Boot": map[string]string{
 				"BootSourceOverrideTarget":  s.bootTarget,
 				"BootSourceOverrideEnabled": s.bootEnabled,
 				"BootSourceOverrideMode":    s.bootMode,
 			},
-			"Bios":       map[string]string{"@odata.id": "/redfish/v1/Systems/System.Embedded.1/Bios"},
-			"SecureBoot": map[string]string{"@odata.id": "/redfish/v1/Systems/System.Embedded.1/SecureBoot"},
-			"Storage":    map[string]string{"@odata.id": "/redfish/v1/Systems/System.Embedded.1/Storage"},
+			"Bios":               map[string]string{"@odata.id": "/redfish/v1/Systems/System.Embedded.1/Bios"},
+			"SecureBoot":         map[string]string{"@odata.id": "/redfish/v1/Systems/System.Embedded.1/SecureBoot"},
+			"Processors":         map[string]string{"@odata.id": "/redfish/v1/Systems/System.Embedded.1/Processors"},
+			"Memory":             map[string]string{"@odata.id": "/redfish/v1/Systems/System.Embedded.1/Memory"},
+			"EthernetInterfaces": map[string]string{"@odata.id": "/redfish/v1/Systems/System.Embedded.1/EthernetInterfaces"},
+			"Storage":            map[string]string{"@odata.id": "/redfish/v1/Systems/System.Embedded.1/Storage"},
 			"Links": map[string]any{
 				"ManagedBy": []map[string]string{{"@odata.id": "/redfish/v1/Managers/iDRAC.Embedded.1"}},
 			},
+		})
+
+	case r.Method == http.MethodGet && p == "/redfish/v1/Systems/System.Embedded.1/Processors":
+		writeJSON(200, map[string]any{
+			"Members": []map[string]string{
+				{"@odata.id": "/redfish/v1/Systems/System.Embedded.1/Processors/CPU.Socket.1"},
+				{"@odata.id": "/redfish/v1/Systems/System.Embedded.1/Processors/CPU.Socket.2"},
+			},
+		})
+
+	case r.Method == http.MethodGet && strings.HasPrefix(p, "/redfish/v1/Systems/System.Embedded.1/Processors/CPU.Socket."):
+		id := strings.TrimPrefix(p, "/redfish/v1/Systems/System.Embedded.1/Processors/")
+		writeJSON(200, map[string]any{
+			"Id":                    id,
+			"Manufacturer":          "Intel",
+			"Model":                 "Intel(R) Xeon(R) Gold 6338 CPU @ 2.00GHz",
+			"ProcessorArchitecture": "x86",
+			"InstructionSet":        "x86-64",
+			"TotalCores":            16,
+			"TotalThreads":          32,
+			"MaxSpeedMHz":           3200,
+			"Status":                map[string]string{"State": "Enabled", "Health": "OK"},
+		})
+
+	case r.Method == http.MethodGet && p == "/redfish/v1/Systems/System.Embedded.1/Memory":
+		writeJSON(200, map[string]any{
+			"Members": []map[string]string{
+				{"@odata.id": "/redfish/v1/Systems/System.Embedded.1/Memory/DIMM.Socket.A1"},
+				{"@odata.id": "/redfish/v1/Systems/System.Embedded.1/Memory/DIMM.Socket.B1"},
+				{"@odata.id": "/redfish/v1/Systems/System.Embedded.1/Memory/DIMM.Socket.A2"},
+			},
+		})
+
+	case r.Method == http.MethodGet && p == "/redfish/v1/Systems/System.Embedded.1/Memory/DIMM.Socket.A2":
+		writeJSON(200, map[string]any{
+			"Id":          "DIMM.Socket.A2",
+			"CapacityMiB": 0,
+			"Status":      map[string]string{"State": "Absent"},
+		})
+
+	case r.Method == http.MethodGet && strings.HasPrefix(p, "/redfish/v1/Systems/System.Embedded.1/Memory/DIMM.Socket."):
+		id := strings.TrimPrefix(p, "/redfish/v1/Systems/System.Embedded.1/Memory/")
+		writeJSON(200, map[string]any{
+			"Id":          id,
+			"CapacityMiB": 131072,
+			"Status":      map[string]string{"State": "Enabled", "Health": "OK"},
+		})
+
+	case r.Method == http.MethodGet && p == "/redfish/v1/Systems/System.Embedded.1/EthernetInterfaces":
+		writeJSON(200, map[string]any{
+			"Members": []map[string]string{
+				{"@odata.id": "/redfish/v1/Systems/System.Embedded.1/EthernetInterfaces/NIC.Integrated.1-1-1"},
+				{"@odata.id": "/redfish/v1/Systems/System.Embedded.1/EthernetInterfaces/NIC.Integrated.1-2-1"},
+			},
+		})
+
+	case r.Method == http.MethodGet && p == "/redfish/v1/Systems/System.Embedded.1/EthernetInterfaces/NIC.Integrated.1-1-1":
+		writeJSON(200, map[string]any{
+			"Id":               "NIC.Integrated.1-1-1",
+			"Name":             "Integrated NIC 1 Port 1",
+			"MACAddress":       "B0:7B:25:11:22:33",
+			"SpeedMbps":        25000,
+			"LinkStatus":       "LinkUp",
+			"InterfaceEnabled": true,
+			"Status":           map[string]string{"State": "Enabled", "Health": "OK"},
+		})
+
+	case r.Method == http.MethodGet && p == "/redfish/v1/Systems/System.Embedded.1/EthernetInterfaces/NIC.Integrated.1-2-1":
+		writeJSON(200, map[string]any{
+			"Id":               "NIC.Integrated.1-2-1",
+			"Name":             "Integrated NIC 1 Port 2",
+			"MACAddress":       "B0:7B:25:11:22:34",
+			"SpeedMbps":        25000,
+			"LinkStatus":       "LinkDown",
+			"InterfaceEnabled": true,
+			"Status":           map[string]string{"State": "Enabled", "Health": "OK"},
 		})
 
 	case r.Method == http.MethodPatch && p == "/redfish/v1/Systems/System.Embedded.1":
@@ -404,6 +494,48 @@ func (s *Simulator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && p == "/redfish/v1/Systems/System.Embedded.1/Storage":
 		writeJSON(200, map[string]any{
 			"Members": []map[string]string{{"@odata.id": "/redfish/v1/Systems/System.Embedded.1/Storage/RAID.Integrated.1-1"}},
+		})
+
+	case r.Method == http.MethodGet && p == "/redfish/v1/Systems/System.Embedded.1/Storage/RAID.Integrated.1-1":
+		writeJSON(200, map[string]any{
+			"@odata.id": p,
+			"Id":        "RAID.Integrated.1-1",
+			"Name":      "PERC H755 Front",
+			"Drives": []map[string]string{
+				{"@odata.id": "/redfish/v1/Systems/System.Embedded.1/Storage/RAID.Integrated.1-1/Drives/Disk.Bay.0"},
+				{"@odata.id": "/redfish/v1/Systems/System.Embedded.1/Storage/RAID.Integrated.1-1/Drives/Disk.Bay.1"},
+			},
+			"Volumes": map[string]string{"@odata.id": "/redfish/v1/Systems/System.Embedded.1/Storage/RAID.Integrated.1-1/Volumes"},
+		})
+
+	case r.Method == http.MethodGet && p == "/redfish/v1/Systems/System.Embedded.1/Storage/RAID.Integrated.1-1/Drives/Disk.Bay.0":
+		writeJSON(200, map[string]any{
+			"Id":            "Disk.Bay.0",
+			"Name":          "Solid State Disk 0:1:0",
+			"CapacityBytes": int64(960197124096),
+			"Manufacturer":  "SAMSUNG",
+			"Model":         "MZ7L3960HCJR-00A07",
+			"SerialNumber":  "S64GNE0R100001",
+			"MediaType":     "SSD",
+			"Protocol":      "SATA",
+			"Status":        map[string]string{"State": "Enabled", "Health": "OK"},
+			"Identifiers": []map[string]string{
+				{"DurableNameFormat": "NAA", "DurableName": "5002538F01A2B3C4"},
+			},
+		})
+
+	case r.Method == http.MethodGet && p == "/redfish/v1/Systems/System.Embedded.1/Storage/RAID.Integrated.1-1/Drives/Disk.Bay.1":
+		writeJSON(200, map[string]any{
+			"Id":               "Disk.Bay.1",
+			"Name":             "Hard Disk 0:1:1",
+			"CapacityBytes":    int64(2000398934016),
+			"Manufacturer":     "SEAGATE",
+			"Model":            "ST2000NM000B",
+			"SerialNumber":     "Z4Z00002",
+			"MediaType":        "HDD",
+			"Protocol":         "SAS",
+			"RotationSpeedRPM": 7200,
+			"Status":           map[string]string{"State": "Enabled", "Health": "OK"},
 		})
 
 	case r.Method == http.MethodGet && p == "/redfish/v1/Systems/System.Embedded.1/Storage/RAID.Integrated.1-1/Volumes":

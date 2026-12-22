@@ -52,6 +52,9 @@ type Driver interface {
 	AttachVirtualMedia(ctx context.Context, ep Endpoint, deviceType, imageURL string) error
 	DetachVirtualMedia(ctx context.Context, ep Endpoint, deviceType string) error
 
+	// Out-of-Band Hardware Inspection (Redfish / Metal3 inspectionMode: fast)
+	InspectHardware(ctx context.Context, ep Endpoint) (*domain.Inventory, error)
+
 	// BIOS (HostFirmwareSettings)
 	GetBIOSSettings(ctx context.Context, ep Endpoint) ([]domain.BIOSSetting, error)
 	ApplyBIOSSettings(ctx context.Context, ep Endpoint, settings map[string]any) (*JobStatus, error)

@@ -324,7 +324,7 @@ func (s *Server) driverObject(r *http.Request, name string, detail bool) map[str
 		obj["enabled_console_interfaces"] = []string{"no-console"}
 		obj["enabled_deploy_interfaces"] = []string{"direct", "ramdisk", "custom-agent"}
 		obj["enabled_firmware_interfaces"] = []string{"redfish", "no-firmware"}
-		obj["enabled_inspect_interfaces"] = []string{"redfish", "agent", "no-inspect"}
+		obj["enabled_inspect_interfaces"] = []string{"redfish", "idrac-redfish", "agent", "no-inspect"}
 		obj["enabled_management_interfaces"] = []string{"redfish"}
 		obj["enabled_network_interfaces"] = []string{"noop", "flat"}
 		obj["enabled_power_interfaces"] = []string{"redfish"}

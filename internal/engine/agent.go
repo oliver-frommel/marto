@@ -204,27 +204,7 @@ func (e *Engine) ContinueInspection(ctx context.Context, req ContinueInspectionR
 	populateNodePropertiesFromInventory(node, req.Inventory)
 
 	// Ensure discovered NIC MACs exist as Ports on the node.
-	existingPorts, _ := e.store.ListPorts(ctx, node.UUID)
-	knownMACs := make(map[string]bool, len(existingPorts))
-	for _, p := range existingPorts {
-		knownMACs[strings.ToLower(p.Address)] = true
-	}
-	for _, mac := range macs {
-		lower := strings.ToLower(mac)
-		if knownMACs[lower] {
-			continue
-		}
-		_ = e.store.CreatePort(ctx, &domain.Port{
-			UUID:       newEngineUUID(),
-			NodeUUID:   node.UUID,
-			Address:    lower,
-			PXEEnabled: false,
-			LocalLinkConnection: map[string]any{},
-			Extra:      map[string]any{"discovered_by": "marto-inspection"},
-			CreatedAt:  time.Now().UTC(),
-		})
-		knownMACs[lower] = true
-	}
+	e.ensurePortsForMACs(ctx, node.UUID, macs, "marto-inspection")
 
 	// Sync out-of-band BIOS & Firmware inventory as part of inspection.
 	ep := EndpointFromNode(node)
@@ -604,22 +584,70 @@ func (e *Engine) findNodeForAgent(ctx context.Context, nodeUUID string, macs []s
 	return nil, domain.NotFound("no node matched agent lookup (uuid=%q macs=%v)", nodeUUID, macs)
 }
 
-func extractMACsFromInventory(inv map[string]any) []string {
-	ifaces, ok := inv["interfaces"].([]any)
-	if !ok {
-		return nil
+func (e *Engine) ensurePortsForMACs(ctx context.Context, nodeUUID string, macs []string, source string) {
+	if len(macs) == 0 {
+		return
 	}
-	out := make([]string, 0, len(ifaces))
-	for _, raw := range ifaces {
-		m, ok := raw.(map[string]any)
-		if !ok {
+	existingPorts, _ := e.store.ListPorts(ctx, nodeUUID)
+	knownMACs := make(map[string]bool, len(existingPorts))
+	for _, p := range existingPorts {
+		knownMACs[strings.ToLower(p.Address)] = true
+	}
+	for _, mac := range macs {
+		lower := strings.ToLower(strings.TrimSpace(mac))
+		if lower == "" || knownMACs[lower] {
 			continue
 		}
-		if mac, ok := m["mac_address"].(string); ok && strings.TrimSpace(mac) != "" {
-			out = append(out, strings.ToLower(strings.TrimSpace(mac)))
+		_ = e.store.CreatePort(ctx, &domain.Port{
+			UUID:                newEngineUUID(),
+			NodeUUID:            nodeUUID,
+			Address:             lower,
+			PXEEnabled:          false,
+			LocalLinkConnection: map[string]any{},
+			Extra:               map[string]any{"discovered_by": source},
+			CreatedAt:           time.Now().UTC(),
+		})
+		knownMACs[lower] = true
+	}
+}
+
+func extractMACsFromInventory(inv map[string]any) []string {
+	var out []string
+	switch ifaces := inv["interfaces"].(type) {
+	case []any:
+		out = make([]string, 0, len(ifaces))
+		for _, raw := range ifaces {
+			if m, ok := raw.(map[string]any); ok {
+				if mac, ok := m["mac_address"].(string); ok && strings.TrimSpace(mac) != "" {
+					out = append(out, strings.ToLower(strings.TrimSpace(mac)))
+				}
+			}
+		}
+	case []map[string]any:
+		out = make([]string, 0, len(ifaces))
+		for _, m := range ifaces {
+			if mac, ok := m["mac_address"].(string); ok && strings.TrimSpace(mac) != "" {
+				out = append(out, strings.ToLower(strings.TrimSpace(mac)))
+			}
 		}
 	}
 	return out
+}
+
+func numericToInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	case float64:
+		return int64(n), true
+	case json.Number:
+		if i, err := n.Int64(); err == nil {
+			return i, true
+		}
+	}
+	return 0, false
 }
 
 func populateNodePropertiesFromInventory(node *domain.Node, inv map[string]any) {
@@ -627,7 +655,7 @@ func populateNodePropertiesFromInventory(node *domain.Node, inv map[string]any) 
 		node.Properties = map[string]any{}
 	}
 	if cpu, ok := inv["cpu"].(map[string]any); ok {
-		if c, ok := cpu["count"]; ok {
+		if c, ok := numericToInt64(cpu["count"]); ok && c > 0 {
 			node.Properties["cpus"] = c
 		}
 		if arch, ok := cpu["architecture"].(string); ok && arch != "" {
@@ -635,22 +663,29 @@ func populateNodePropertiesFromInventory(node *domain.Node, inv map[string]any) 
 		}
 	}
 	if mem, ok := inv["memory"].(map[string]any); ok {
-		if mb, ok := mem["physical_mb"]; ok {
+		if mb, ok := numericToInt64(mem["physical_mb"]); ok && mb > 0 {
 			node.Properties["memory_mb"] = mb
 		}
 	}
-	if disks, ok := inv["disks"].([]any); ok && len(disks) > 0 {
-		var maxBytes float64
+	var maxBytes int64
+	switch disks := inv["disks"].(type) {
+	case []any:
 		for _, raw := range disks {
 			if d, ok := raw.(map[string]any); ok {
-				if sz, ok := d["size"].(float64); ok && sz > maxBytes {
+				if sz, ok := numericToInt64(d["size"]); ok && sz > maxBytes {
 					maxBytes = sz
 				}
 			}
 		}
-		if maxBytes > 0 {
-			node.Properties["local_gb"] = int64(maxBytes / (1024 * 1024 * 1024))
+	case []map[string]any:
+		for _, d := range disks {
+			if sz, ok := numericToInt64(d["size"]); ok && sz > maxBytes {
+				maxBytes = sz
+			}
 		}
+	}
+	if maxBytes > 0 {
+		node.Properties["local_gb"] = maxBytes / (1024 * 1024 * 1024)
 	}
 }
 

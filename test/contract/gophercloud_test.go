@@ -15,9 +15,12 @@ import (
 	"github.com/gophercloud/gophercloud/v2/openstack/baremetal/v1/ports"
 	"github.com/gophercloud/gophercloud/v2/openstack/utils"
 
+	"github.com/oliver-frommel/marto/internal/agent/ipa"
 	"github.com/oliver-frommel/marto/internal/api/ironic"
 	"github.com/oliver-frommel/marto/internal/bmc/mock"
+	"github.com/oliver-frommel/marto/internal/bmc/redfish"
 	"github.com/oliver-frommel/marto/internal/engine"
+	"github.com/oliver-frommel/marto/internal/idracsim"
 	"github.com/oliver-frommel/marto/internal/store/sqlite"
 	"github.com/oliver-frommel/marto/internal/telemetry"
 )
@@ -290,5 +293,134 @@ func TestGophercloudV2BMOStartupWithBasicAuth(t *testing.T) {
 	}
 	if patched.InstanceInfo["boot_iso"] != "https://example.com/talos.iso" {
 		t.Fatalf("expected boot_iso preserved, got %+v", patched.InstanceInfo)
+	}
+}
+
+// TestGophercloudV2OutOfBandRedfishInspection exercises the exact BMO v0.14.1
+// `inspectionMode: fast` workflow against the Redfish driver + Dell iDRAC simulator
+// even when an in-band IPA agent client is configured on the engine.
+func TestGophercloudV2OutOfBandRedfishInspection(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "oob-inspect.db")
+	st, err := sqlite.Open(dbPath)
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer st.Close()
+
+	sim := idracsim.New(idracsim.Faults{})
+	rfDrv := redfish.New(redfish.WithTransport(inMemoryTransport{handler: sim}))
+	metrics := telemetry.NewMetrics()
+	eng := engine.New(st, rfDrv, metrics, nil)
+	// Attach an IPA client (just like cmd/marto does) to verify inspect_interface=idrac-redfish
+	// takes the out-of-band Redfish path instead of trying to boot an IPA ramdisk.
+	eng.SetAgentClient(ipa.NewClient(), engine.AgentConfig{APIURL: "http://marto.local:6385"})
+	defer eng.Wait()
+
+	srv := ironic.NewServer(st, eng, ironic.Config{
+		BasicAuthUser: "ironic",
+		BasicAuthPass: "ironic",
+		Metrics:       metrics,
+	})
+
+	client, err := httpbasic.NewBareMetalHTTPBasic(httpbasic.EndpointOpts{
+		IronicEndpoint:     "http://marto.local:6385/v1/",
+		IronicUser:         "ironic",
+		IronicUserPassword: "ironic",
+	})
+	if err != nil {
+		t.Fatalf("httpbasic: %v", err)
+	}
+	client.HTTPClient = http.Client{Transport: inMemoryTransport{handler: srv}}
+	client.Microversion = "1.110"
+
+	// 1. Create node and move enroll -> manageable
+	created, err := nodes.Create(ctx, client, nodes.CreateOpts{
+		Name:   "baremetal-operator-system~dell-fast",
+		Driver: "idrac",
+		DriverInfo: map[string]any{
+			"redfish_address":   "https://10.0.0.50",
+			"redfish_system_id": "/redfish/v1/Systems/System.Embedded.1",
+			"redfish_username":  "root",
+			"redfish_password":  "calvin",
+			"redfish_verify_ca": false,
+		},
+	}).Extract()
+	if err != nil {
+		t.Fatalf("nodes.Create: %v", err)
+	}
+	if err := nodes.ChangeProvisionState(ctx, client, created.UUID, nodes.ProvisionStateOpts{
+		Target: nodes.TargetManage,
+	}).ExtractErr(); err != nil {
+		t.Fatalf("manage: %v", err)
+	}
+	eng.Wait()
+
+	// 2. BMO checks GET /v1/nodes/{id}/inventory -> expects 404 on fresh node
+	if _, err := nodes.GetInventory(ctx, client, created.UUID).Extract(); !gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
+		t.Fatalf("expected 404 before inspection, got err=%v", err)
+	}
+
+	// 3. BMO patches inspect_interface=idrac-redfish and triggers TargetInspect
+	if _, err := nodes.Update(ctx, client, created.UUID, nodes.UpdateOpts{
+		nodes.UpdateOperation{Op: nodes.AddOp, Path: "/inspect_interface", Value: "idrac-redfish"},
+	}).Extract(); err != nil {
+		t.Fatalf("nodes.Update(inspect_interface): %v", err)
+	}
+	if err := nodes.ChangeProvisionState(ctx, client, created.UUID, nodes.ProvisionStateOpts{
+		Target: nodes.TargetInspect,
+	}).ExtractErr(); err != nil {
+		t.Fatalf("inspect: %v", err)
+	}
+	eng.Wait()
+
+	// 4. Node must return directly to manageable (no inspect wait / no ramdisk boot!)
+	inspected, err := nodes.Get(ctx, client, created.UUID).Extract()
+	if err != nil {
+		t.Fatalf("nodes.Get: %v", err)
+	}
+	if inspected.ProvisionState != "manageable" {
+		t.Fatalf("expected manageable after OOB inspection, got %q (last_error=%q)", inspected.ProvisionState, inspected.LastError)
+	}
+	if inspected.InspectionFinishedAt == nil {
+		t.Fatalf("expected inspection_finished_at to be populated")
+	}
+	if inspected.Properties["cpu_arch"] != "x86_64" || inspected.Properties["cpus"] != float64(64) || inspected.Properties["memory_mb"] != float64(262144) {
+		t.Fatalf("unexpected node properties after OOB inspection: %+v", inspected.Properties)
+	}
+	if sim.Stats().VMediaMounts != 0 {
+		t.Fatalf("OOB inspection must not mount virtual media, got %d mounts", sim.Stats().VMediaMounts)
+	}
+
+	// 5. BMO calls GET /v1/nodes/{id}/inventory and extracts HardwareDetails via Gophercloud
+	invData, err := nodes.GetInventory(ctx, client, created.UUID).Extract()
+	if err != nil {
+		t.Fatalf("nodes.GetInventory: %v", err)
+	}
+	if invData.Inventory.CPU.Count != 64 || invData.Inventory.CPU.Architecture != "x86_64" || invData.Inventory.CPU.Frequency != "3200" {
+		t.Fatalf("unexpected extracted CPU: %+v", invData.Inventory.CPU)
+	}
+	if invData.Inventory.Memory.PhysicalMb != 262144 {
+		t.Fatalf("unexpected extracted memory: %+v", invData.Inventory.Memory)
+	}
+	if len(invData.Inventory.Interfaces) != 2 || len(invData.Inventory.Disks) != 2 {
+		t.Fatalf("expected 2 NICs and 2 disks, got nics=%d disks=%d", len(invData.Inventory.Interfaces), len(invData.Inventory.Disks))
+	}
+	if invData.Inventory.SystemVendor.Manufacturer != "Dell Inc." || invData.Inventory.SystemVendor.Firmware.Version != "2.18.0" {
+		t.Fatalf("unexpected system_vendor: %+v", invData.Inventory.SystemVendor)
+	}
+	stdPlugin, err := invData.PluginData.AsStandardData()
+	if err != nil || len(stdPlugin.MACs) != 2 || len(stdPlugin.AllInterfaces) != 2 {
+		t.Fatalf("PluginData.AsStandardData failed: %+v err=%v", stdPlugin, err)
+	}
+
+	// 6. Verify Ports were automatically registered for discovered NIC MACs
+	portPages, err := ports.List(client, ports.ListOpts{NodeUUID: created.UUID}).AllPages(ctx)
+	if err != nil {
+		t.Fatalf("ports.List: %v", err)
+	}
+	portList, err := ports.ExtractPorts(portPages)
+	if err != nil || len(portList) != 2 {
+		t.Fatalf("expected 2 auto-discovered ports, got %+v err=%v", portList, err)
 	}
 }

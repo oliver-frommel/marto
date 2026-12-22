@@ -156,6 +156,94 @@ func (d *Driver) DetachVirtualMedia(_ context.Context, ep bmc.Endpoint, deviceTy
 	return nil
 }
 
+func (d *Driver) InspectHardware(_ context.Context, ep bmc.Endpoint) (*domain.Inventory, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	h := d.hostLocked(ep)
+	bootMode := h.boot.Mode
+	if bootMode == "" {
+		bootMode = "uefi"
+	}
+	mac := "52:54:00:aa:bb:01"
+	iface := map[string]any{
+		"name":        "NIC.Integrated.1-1-1",
+		"mac_address": mac,
+		"speed_mbps":  10000,
+		"has_carrier": true,
+		"vendor":      "Broadcom",
+		"product":     "NetXtreme BCM57416",
+	}
+	return &domain.Inventory{
+		Inventory: map[string]any{
+			"bmc_address": ep.Address,
+			"hostname":    "mock-host",
+			"boot": map[string]any{
+				"current_boot_mode": bootMode,
+			},
+			"cpu": map[string]any{
+				"architecture": "x86_64",
+				"count":        32,
+				"frequency":    "2400",
+				"model_name":   "Intel(R) Xeon(R) Gold 6338 CPU @ 2.00GHz",
+				"flags":        []string{},
+			},
+			"memory": map[string]any{
+				"physical_mb": 65536,
+				"total":       int64(65536) * 1024 * 1024,
+			},
+			"interfaces": []any{iface},
+			"disks": []any{
+				map[string]any{
+					"name":       "Disk.Bay.0",
+					"size":       int64(960197124096),
+					"rotational": false,
+					"model":      "DELLBOSS VD",
+					"vendor":     "Dell",
+					"serial":     "MOCKDISK0001",
+					"wwn":        "0x5000c500a1b2c3d4",
+				},
+			},
+			"system_vendor": map[string]any{
+				"manufacturer":  "Dell Inc.",
+				"product_name":  "PowerEdge R650",
+				"serial_number": "MOCKTAG01",
+				"firmware": map[string]any{
+					"vendor":     "Dell Inc.",
+					"version":    "2.18.0",
+					"build_date": "",
+				},
+			},
+		},
+		PluginData: map[string]any{
+			"all_interfaces": map[string]any{
+				"NIC.Integrated.1-1-1": map[string]any{
+					"name":        "NIC.Integrated.1-1-1",
+					"mac_address": mac,
+					"speed_mbps":  10000,
+					"has_carrier": true,
+					"pxe_enabled": false,
+				},
+			},
+			"valid_interfaces": map[string]any{
+				"NIC.Integrated.1-1-1": map[string]any{
+					"name":        "NIC.Integrated.1-1-1",
+					"mac_address": mac,
+					"speed_mbps":  10000,
+					"has_carrier": true,
+					"pxe_enabled": false,
+				},
+			},
+			"macs": []string{mac},
+			"configuration": map[string]any{
+				"collectors": []string{"redfish-oob"},
+				"managers": []map[string]any{
+					{"name": "marto-mock", "version": "1.0"},
+				},
+			},
+		},
+	}, nil
+}
+
 func (d *Driver) GetBIOSSettings(_ context.Context, ep bmc.Endpoint) ([]domain.BIOSSetting, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

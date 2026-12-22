@@ -374,20 +374,13 @@ func (e *Engine) RunProvisionTask(ctx context.Context, nodeUUID string, verb dom
 	case domain.VerbInspect:
 		now := time.Now().UTC()
 		node.InspectionStartedAt = &now
-		if e.agent != nil {
+		if useOutOfBandInspect(node, e.agent != nil) {
+			taskErr = e.inspectNodeOutOfBand(ctx, node, ep)
+		} else {
 			taskErr = e.bootIPARamdisk(ctx, node, ep)
 			if taskErr == nil {
 				waitState = domain.StateInspectWait
 			}
-		} else {
-			if bios, err := e.driver.GetBIOSSettings(ctx, ep); err == nil {
-				_ = e.store.SaveBIOSSettings(ctx, node.UUID, bios)
-			}
-			if fw, err := e.driver.GetFirmwareComponents(ctx, ep); err == nil {
-				_ = e.store.SaveFirmwareComponents(ctx, node.UUID, fw)
-			}
-			done := time.Now().UTC()
-			node.InspectionFinishedAt = &done
 		}
 
 	case domain.VerbProvide, domain.VerbClean:
@@ -564,6 +557,69 @@ func (e *Engine) deployNode(ctx context.Context, node *domain.Node, ep bmc.Endpo
 	}
 	e.metrics.ObserveBMCCall("deploy_power_on", nil)
 	node.PowerState = domain.PowerOn
+	return nil
+}
+
+func useOutOfBandInspect(node *domain.Node, hasAgent bool) bool {
+	switch strings.ToLower(strings.TrimSpace(node.InspectInterface)) {
+	case "redfish", "idrac-redfish", "idrac", "no-inspect":
+		return true
+	case "agent", "inspector":
+		return !hasAgent
+	default:
+		return !hasAgent
+	}
+}
+
+func (e *Engine) inspectNodeOutOfBand(ctx context.Context, node *domain.Node, ep bmc.Endpoint) error {
+	if strings.EqualFold(strings.TrimSpace(node.InspectInterface), "no-inspect") {
+		done := time.Now().UTC()
+		node.InspectionFinishedAt = &done
+		return nil
+	}
+
+	inv, err := e.driver.InspectHardware(ctx, ep)
+	e.metrics.ObserveBMCCall("inspect_hardware", err)
+	if err != nil {
+		return fmt.Errorf("out-of-band redfish inspection: %w", err)
+	}
+	if inv == nil {
+		inv = &domain.Inventory{Inventory: map[string]any{}, PluginData: map[string]any{}}
+	}
+	if inv.Inventory == nil {
+		inv.Inventory = map[string]any{}
+	}
+	if inv.PluginData == nil {
+		inv.PluginData = map[string]any{}
+	}
+	if err := e.store.SaveInventory(ctx, node.UUID, inv); err != nil {
+		return fmt.Errorf("save redfish inventory: %w", err)
+	}
+
+	populateNodePropertiesFromInventory(node, inv.Inventory)
+	macs := extractMACsFromInventory(inv.Inventory)
+	e.ensurePortsForMACs(ctx, node.UUID, macs, "marto-redfish-inspection")
+
+	if bios, err := e.driver.GetBIOSSettings(ctx, ep); err == nil {
+		_ = e.store.SaveBIOSSettings(ctx, node.UUID, bios)
+	}
+	if fw, err := e.driver.GetFirmwareComponents(ctx, ep); err == nil {
+		_ = e.store.SaveFirmwareComponents(ctx, node.UUID, fw)
+	}
+	if ps, err := e.driver.GetPowerState(ctx, ep); err == nil {
+		node.PowerState = ps
+	}
+	if h, err := e.driver.GetHealth(ctx, ep); err == nil {
+		node.Health = h
+	}
+
+	done := time.Now().UTC()
+	node.InspectionFinishedAt = &done
+	e.logger.Info("out-of-band redfish inspection completed",
+		"node_uuid", node.UUID,
+		"inspect_interface", node.InspectInterface,
+		"discovered_macs", len(macs),
+	)
 	return nil
 }
 
