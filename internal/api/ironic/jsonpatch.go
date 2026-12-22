@@ -15,7 +15,10 @@ type PatchOp struct {
 }
 
 // applyJSONPatch applies RFC 6902 add/replace/remove operations to a JSON-serializable struct.
-func applyJSONPatch(target any, ops []PatchOp) error {
+// It unmarshals into a fresh zero value before replacing *target so that "remove" operations
+// actually delete map keys and clear removed struct fields (Go's json.Unmarshal merges into
+// existing non-nil maps and leaves omitted struct fields untouched).
+func applyJSONPatch[T any](target *T, ops []PatchOp) error {
 	raw, err := json.Marshal(target)
 	if err != nil {
 		return err
@@ -51,7 +54,12 @@ func applyJSONPatch(target any, ops []PatchOp) error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(patched, target)
+	var next T
+	if err := json.Unmarshal(patched, &next); err != nil {
+		return err
+	}
+	*target = next
+	return nil
 }
 
 func parseJSONPointer(path string) []string {

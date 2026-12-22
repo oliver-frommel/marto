@@ -8,8 +8,12 @@ import (
 	"testing"
 
 	"github.com/gophercloud/gophercloud/v2"
+	"github.com/gophercloud/gophercloud/v2/openstack/baremetal/httpbasic"
+	"github.com/gophercloud/gophercloud/v2/openstack/baremetal/v1/conductors"
+	"github.com/gophercloud/gophercloud/v2/openstack/baremetal/v1/drivers"
 	"github.com/gophercloud/gophercloud/v2/openstack/baremetal/v1/nodes"
 	"github.com/gophercloud/gophercloud/v2/openstack/baremetal/v1/ports"
+	"github.com/gophercloud/gophercloud/v2/openstack/utils"
 
 	"github.com/oliver-frommel/marto/internal/api/ironic"
 	"github.com/oliver-frommel/marto/internal/bmc/mock"
@@ -185,5 +189,106 @@ func TestGophercloudV2BaremetalContract(t *testing.T) {
 
 	if err := nodes.Delete(ctx, client, created.UUID).ExtractErr(); err != nil {
 		t.Fatalf("nodes.Delete: %v", err)
+	}
+}
+
+// TestGophercloudV2BMOStartupWithBasicAuth exercises the exact BMO v0.14.1 client
+// startup flow: httpbasic.NewBareMetalHTTPBasic + utils.GetSupportedMicroversions
+// (which calls GET /v1/ via ProviderClient without Basic Auth headers), plus
+// /v1/drivers, /v1/conductors, and JSON Patch key removal.
+func TestGophercloudV2BMOStartupWithBasicAuth(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "bmo-auth.db")
+	st, err := sqlite.Open(dbPath)
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer st.Close()
+
+	metrics := telemetry.NewMetrics()
+	eng := engine.New(st, mock.New(), metrics, nil)
+	defer eng.Wait()
+
+	srv := ironic.NewServer(st, eng, ironic.Config{
+		BasicAuthUser: "ironic",
+		BasicAuthPass: "ironic",
+		Metrics:       metrics,
+	})
+
+	client, err := httpbasic.NewBareMetalHTTPBasic(httpbasic.EndpointOpts{
+		IronicEndpoint:     "http://[fd00:b0b::10:1]:6385/v1/",
+		IronicUser:         "ironic",
+		IronicUserPassword: "ironic",
+	})
+	if err != nil {
+		t.Fatalf("httpbasic.NewBareMetalHTTPBasic: %v", err)
+	}
+	client.HTTPClient = http.Client{Transport: inMemoryTransport{handler: srv}}
+
+	// Exact call made by BMO clients.GetAvailableFeatures()
+	mvs, err := utils.GetSupportedMicroversions(ctx, client)
+	if err != nil {
+		t.Fatalf("utils.GetSupportedMicroversions failed: %v", err)
+	}
+	if mvs.MaxMajor != 1 || mvs.MaxMinor < 110 {
+		t.Fatalf("expected max microversion >= 1.110, got %d.%d", mvs.MaxMajor, mvs.MaxMinor)
+	}
+	client.Microversion = "1.110"
+
+	// Drivers & Conductors discovery
+	drvPages, err := drivers.ListDrivers(client, drivers.ListDriversOpts{Detail: true}).AllPages(ctx)
+	if err != nil {
+		t.Fatalf("drivers.ListDrivers: %v", err)
+	}
+	drvList, err := drivers.ExtractDrivers(drvPages)
+	if err != nil || len(drvList) == 0 {
+		t.Fatalf("drivers.ExtractDrivers: len=%d err=%v", len(drvList), err)
+	}
+	redfishDrv, err := drivers.GetDriverDetails(ctx, client, "redfish").Extract()
+	if err != nil || redfishDrv.Name != "redfish" || redfishDrv.DefaultBootInterface != "redfish-virtual-media" {
+		t.Fatalf("drivers.GetDriverDetails(redfish): %+v err=%v", redfishDrv, err)
+	}
+
+	condPages, err := conductors.List(client, conductors.ListOpts{Detail: true}).AllPages(ctx)
+	if err != nil {
+		t.Fatalf("conductors.List: %v", err)
+	}
+	condList, err := conductors.ExtractConductors(condPages)
+	if err != nil || len(condList) != 1 || !condList[0].Alive {
+		t.Fatalf("conductors.ExtractConductors: %+v err=%v", condList, err)
+	}
+
+	// Verify JSON Patch RemoveOp actually deletes map keys on a node
+	created, err := nodes.Create(ctx, client, nodes.CreateOpts{
+		Name:   "baremetal-operator-system~bmc1",
+		Driver: "redfish",
+		DriverInfo: map[string]any{
+			"redfish_address":   "https://[fd00:b0b::20:1]",
+			"redfish_system_id": "/redfish/v1/Systems/1",
+			"redfish_username":  "admin",
+			"redfish_password":  "password",
+			"redfish_verify_ca": false,
+		},
+	}).Extract()
+	if err != nil {
+		t.Fatalf("nodes.Create: %v", err)
+	}
+	if _, err := nodes.Update(ctx, client, created.UUID, nodes.UpdateOpts{
+		nodes.UpdateOperation{Op: nodes.AddOp, Path: "/instance_info/boot_iso", Value: "https://example.com/talos.iso"},
+		nodes.UpdateOperation{Op: nodes.AddOp, Path: "/instance_info/image_source", Value: "https://example.com/old.img"},
+	}).Extract(); err != nil {
+		t.Fatalf("nodes.Update(add): %v", err)
+	}
+	patched, err := nodes.Update(ctx, client, created.UUID, nodes.UpdateOpts{
+		nodes.UpdateOperation{Op: nodes.RemoveOp, Path: "/instance_info/image_source"},
+	}).Extract()
+	if err != nil {
+		t.Fatalf("nodes.Update(remove): %v", err)
+	}
+	if _, stillPresent := patched.InstanceInfo["image_source"]; stillPresent {
+		t.Fatalf("expected image_source to be removed, still present: %+v", patched.InstanceInfo)
+	}
+	if patched.InstanceInfo["boot_iso"] != "https://example.com/talos.iso" {
+		t.Fatalf("expected boot_iso preserved, got %+v", patched.InstanceInfo)
 	}
 }

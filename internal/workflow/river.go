@@ -68,6 +68,10 @@ type provisionNodeWorker struct {
 	eng *engine.Engine
 }
 
+func (w *provisionNodeWorker) Timeout(_ *river.Job[ProvisionNodeArgs]) time.Duration {
+	return 30 * time.Minute
+}
+
 func (w *provisionNodeWorker) Work(ctx context.Context, job *river.Job[ProvisionNodeArgs]) error {
 	a := job.Args
 	w.eng.RunProvisionTask(ctx, a.NodeUUID, a.Verb, domain.Transition{
@@ -80,6 +84,10 @@ func (w *provisionNodeWorker) Work(ctx context.Context, job *river.Job[Provision
 type agentWorkflowWorker struct {
 	river.WorkerDefaults[AgentWorkflowArgs]
 	eng *engine.Engine
+}
+
+func (w *agentWorkflowWorker) Timeout(_ *river.Job[AgentWorkflowArgs]) time.Duration {
+	return 30 * time.Minute
 }
 
 func (w *agentWorkflowWorker) Work(ctx context.Context, job *river.Job[AgentWorkflowArgs]) error {
@@ -170,6 +178,7 @@ func NewRiverDispatcher(st store.SQLBacked, eng *engine.Engine, cfg RiverConfig)
 		Logger:            cfg.Logger,
 		FetchCooldown:     fetchCooldown,
 		FetchPollInterval: cfg.FetchPollInterval,
+		JobTimeout:        30 * time.Minute,
 		Queues: map[string]river.QueueConfig{
 			river.QueueDefault: {MaxWorkers: cfg.MaxWorkers},
 		},

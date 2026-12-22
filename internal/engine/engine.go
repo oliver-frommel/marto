@@ -234,7 +234,7 @@ func (e *Engine) ChangeProvisionState(ctx context.Context, ident string, req Pro
 	node.UpdatedAt = &now
 	node.ProvisionUpdatedAt = &now
 
-	if req.ConfigDrive != nil {
+	if hasConfigDrive(req.ConfigDrive) {
 		node.DriverInternalInfo["configdrive_present"] = true
 		if e.media != nil {
 			cdInput, err := media.ParseConfigDrive(req.ConfigDrive)
@@ -565,6 +565,20 @@ func (e *Engine) deployNode(ctx context.Context, node *domain.Node, ep bmc.Endpo
 	e.metrics.ObserveBMCCall("deploy_power_on", nil)
 	node.PowerState = domain.PowerOn
 	return nil
+}
+
+func hasConfigDrive(raw any) bool {
+	if raw == nil {
+		return false
+	}
+	switch v := raw.(type) {
+	case string:
+		return strings.TrimSpace(v) != ""
+	case map[string]any:
+		return len(v) > 0
+	default:
+		return true
+	}
 }
 
 func failureStateFor(inProgress domain.ProvisionState) domain.ProvisionState {

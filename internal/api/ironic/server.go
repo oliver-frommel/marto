@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -77,6 +78,13 @@ func NewServer(st store.Store, eng *engine.Engine, cfg Config) *Server {
 	mux.HandleFunc("GET /{$}", s.handleRootVersions)
 	mux.HandleFunc("GET /v1", s.handleV1Discovery)
 	mux.HandleFunc("GET /v1/{$}", s.handleV1Discovery)
+
+	// Drivers & Conductors discovery (BMO readiness / capability queries)
+	mux.HandleFunc("GET /v1/drivers", s.handleListDrivers)
+	mux.HandleFunc("GET /v1/drivers/{name}", s.handleGetDriver)
+	mux.HandleFunc("GET /v1/drivers/{name}/properties", s.handleGetDriverProperties)
+	mux.HandleFunc("GET /v1/conductors", s.handleListConductors)
+	mux.HandleFunc("GET /v1/conductors/{hostname}", s.handleGetConductor)
 
 	// Nodes CRUD & operations
 	mux.HandleFunc("GET /v1/nodes", s.handleListNodes(false))
@@ -150,16 +158,34 @@ func (r *statusRecorder) WriteHeader(code int) {
 
 func (s *Server) metricsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
 		s.metrics.IncHTTPRequest(r.Method, r.URL.Path, rec.status)
+		if r.URL.Path == "/healthz" && rec.status < 400 {
+			return
+		}
+		attrs := []any{
+			"method", r.Method,
+			"path", r.URL.Path,
+			"status", rec.status,
+			"duration_ms", time.Since(start).Milliseconds(),
+		}
+		if rec.status >= 400 {
+			s.logger.Warn("http request", attrs...)
+		} else {
+			s.logger.Info("http request", attrs...)
+		}
 	})
 }
 
 func (s *Server) basicAuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
+		isPublicDiscovery := (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+			(p == "/" || p == "/v1" || p == "/v1/")
 		if s.authUser == "" ||
+			isPublicDiscovery ||
 			p == "/healthz" ||
 			p == "/metrics" ||
 			strings.HasPrefix(p, "/media/") ||
@@ -169,9 +195,9 @@ func (s *Server) basicAuthMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		u, p, ok := r.BasicAuth()
+		u, pass, ok := r.BasicAuth()
 		userMatch := subtle.ConstantTimeCompare([]byte(u), []byte(s.authUser)) == 1
-		passMatch := subtle.ConstantTimeCompare([]byte(p), []byte(s.authPass)) == 1
+		passMatch := subtle.ConstantTimeCompare([]byte(pass), []byte(s.authPass)) == 1
 		if !ok || !userMatch || !passMatch {
 			w.Header().Set("WWW-Authenticate", `Basic realm="marto"`)
 			s.writeError(w, &domain.APIError{
@@ -243,7 +269,141 @@ func (s *Server) handleV1Discovery(w http.ResponseWriter, r *http.Request) {
 			{"href": base + "/v1/ports", "rel": "self"},
 			{"href": base + "/ports", "rel": "bookmark"},
 		},
+		"drivers": []map[string]string{
+			{"href": base + "/v1/drivers", "rel": "self"},
+			{"href": base + "/drivers", "rel": "bookmark"},
+		},
+		"conductors": []map[string]string{
+			{"href": base + "/v1/conductors", "rel": "self"},
+			{"href": base + "/conductors", "rel": "bookmark"},
+		},
 	})
+}
+
+var supportedDrivers = []string{"redfish", "idrac", "idrac-redfish", "redfish-virtualmedia"}
+
+func conductorHostname() string {
+	if h, err := os.Hostname(); err == nil && h != "" {
+		return h
+	}
+	return "marto"
+}
+
+func (s *Server) driverObject(r *http.Request, name string, detail bool) map[string]any {
+	base := s.baseURL(r)
+	host := conductorHostname()
+	obj := map[string]any{
+		"name":  name,
+		"hosts": []string{host},
+		"type":  "dynamic",
+		"links": []map[string]string{
+			{"href": base + "/v1/drivers/" + name, "rel": "self"},
+			{"href": base + "/drivers/" + name, "rel": "bookmark"},
+		},
+		"properties": []map[string]string{
+			{"href": base + "/v1/drivers/" + name + "/properties", "rel": "self"},
+			{"href": base + "/drivers/" + name + "/properties", "rel": "bookmark"},
+		},
+	}
+	if detail {
+		obj["default_bios_interface"] = "redfish"
+		obj["default_boot_interface"] = "redfish-virtual-media"
+		obj["default_console_interface"] = "no-console"
+		obj["default_deploy_interface"] = "direct"
+		obj["default_firmware_interface"] = "redfish"
+		obj["default_inspect_interface"] = "redfish"
+		obj["default_management_interface"] = "redfish"
+		obj["default_network_interface"] = "noop"
+		obj["default_power_interface"] = "redfish"
+		obj["default_raid_interface"] = "redfish"
+		obj["default_rescue_interface"] = "no-rescue"
+		obj["default_storage_interface"] = "noop"
+		obj["default_vendor_interface"] = "redfish"
+		obj["enabled_bios_interfaces"] = []string{"redfish", "no-bios"}
+		obj["enabled_boot_interfaces"] = []string{"redfish-virtual-media", "idrac-redfish-virtual-media"}
+		obj["enabled_console_interfaces"] = []string{"no-console"}
+		obj["enabled_deploy_interfaces"] = []string{"direct", "ramdisk", "custom-agent"}
+		obj["enabled_firmware_interfaces"] = []string{"redfish", "no-firmware"}
+		obj["enabled_inspect_interfaces"] = []string{"redfish", "agent", "no-inspect"}
+		obj["enabled_management_interfaces"] = []string{"redfish"}
+		obj["enabled_network_interfaces"] = []string{"noop", "flat"}
+		obj["enabled_power_interfaces"] = []string{"redfish"}
+		obj["enabled_raid_interfaces"] = []string{"redfish", "agent", "no-raid"}
+		obj["enabled_rescue_interfaces"] = []string{"no-rescue"}
+		obj["enabled_storage_interfaces"] = []string{"noop"}
+		obj["enabled_vendor_interfaces"] = []string{"redfish", "no-vendor"}
+	}
+	return obj
+}
+
+func (s *Server) handleListDrivers(w http.ResponseWriter, r *http.Request) {
+	detail := strings.EqualFold(r.URL.Query().Get("detail"), "true")
+	list := make([]map[string]any, 0, len(supportedDrivers))
+	for _, name := range supportedDrivers {
+		list = append(list, s.driverObject(r, name, detail))
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"drivers": list})
+}
+
+func (s *Server) handleGetDriver(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if err := domain.ValidateDriver(name); err != nil {
+		s.writeError(w, domain.NotFound("driver %q not found", name))
+		return
+	}
+	s.writeJSON(w, http.StatusOK, s.driverObject(r, name, true))
+}
+
+func (s *Server) handleGetDriverProperties(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if err := domain.ValidateDriver(name); err != nil {
+		s.writeError(w, domain.NotFound("driver %q not found", name))
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]string{
+		"redfish_address":   "URL of the Redfish BMC endpoint. Required.",
+		"redfish_system_id": "Path to the Redfish ComputerSystem resource. Optional.",
+		"redfish_username":  "Username for Redfish BMC authentication. Required.",
+		"redfish_password":  "Password for Redfish BMC authentication. Required.",
+		"redfish_verify_ca": "Whether to verify TLS certificates on the BMC. Optional.",
+	})
+}
+
+func (s *Server) conductorObject(r *http.Request, detail bool) map[string]any {
+	base := s.baseURL(r)
+	host := conductorHostname()
+	obj := map[string]any{
+		"hostname":        host,
+		"conductor_group": "",
+		"alive":           true,
+		"links": []map[string]string{
+			{"href": base + "/v1/conductors/" + host, "rel": "self"},
+			{"href": base + "/conductors/" + host, "rel": "bookmark"},
+		},
+	}
+	if detail {
+		now := time.Now().UTC()
+		obj["drivers"] = supportedDrivers
+		obj["created_at"] = now
+		obj["updated_at"] = now
+	}
+	return obj
+}
+
+func (s *Server) handleListConductors(w http.ResponseWriter, r *http.Request) {
+	detail := strings.EqualFold(r.URL.Query().Get("detail"), "true")
+	s.writeJSON(w, http.StatusOK, map[string]any{
+		"conductors": []map[string]any{s.conductorObject(r, detail)},
+	})
+}
+
+func (s *Server) handleGetConductor(w http.ResponseWriter, r *http.Request) {
+	host := conductorHostname()
+	if r.PathValue("hostname") != host {
+		s.writeError(w, domain.NotFound("conductor %q not found", r.PathValue("hostname")))
+		return
+	}
+	s.writeJSON(w, http.StatusOK, s.conductorObject(r, true))
 }
 
 func (s *Server) handleListNodes(detail bool) http.HandlerFunc {

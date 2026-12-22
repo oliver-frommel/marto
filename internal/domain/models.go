@@ -83,16 +83,21 @@ type Node struct {
 	LastError              *string        `json:"last_error"`
 	AutomatedClean         *bool          `json:"automated_clean"`
 	BootInterface          string         `json:"boot_interface,omitempty"`
+	ConsoleInterface       string         `json:"console_interface,omitempty"`
 	DeployInterface        string         `json:"deploy_interface,omitempty"`
 	InspectInterface       string         `json:"inspect_interface,omitempty"`
 	ManagementInterface    string         `json:"management_interface,omitempty"`
 	PowerInterface         string         `json:"power_interface,omitempty"`
 	RAIDInterface          string         `json:"raid_interface,omitempty"`
+	RescueInterface        string         `json:"rescue_interface,omitempty"`
 	BIOSInterface          string         `json:"bios_interface,omitempty"`
 	FirmwareInterface      string         `json:"firmware_interface,omitempty"`
 	VendorInterface        string         `json:"vendor_interface,omitempty"`
 	NetworkInterface       string         `json:"network_interface,omitempty"`
 	StorageInterface       string         `json:"storage_interface,omitempty"`
+	ConductorGroup         string         `json:"conductor_group,omitempty"`
+	Owner                  string         `json:"owner,omitempty"`
+	NetworkData            map[string]any `json:"network_data,omitempty"`
 	ResourceClass          string         `json:"resource_class,omitempty"`
 	BootMode               string         `json:"boot_mode,omitempty"`
 	SecureBoot             *bool          `json:"secure_boot"`
