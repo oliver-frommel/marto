@@ -2,7 +2,9 @@ package ironic_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -105,10 +107,28 @@ func TestBasicAuthAndMetrics(t *testing.T) {
 	if rec := doRequest(srv, http.MethodGet, "/v1/nodes", "", nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 without credentials, got %d", rec.Code)
 	}
-	// /metrics and /healthz bypass basic auth
+	// /metrics, /healthz, and /readyz bypass basic auth
 	mRec := doRequest(srv, http.MethodGet, "/metrics", "", nil)
 	if mRec.Code != http.StatusOK || !strings.Contains(mRec.Body.String(), "marto_http_requests_total") {
 		t.Fatalf("unexpected /metrics response: code=%d body=%s", mRec.Code, mRec.Body.String())
+	}
+	if rRec := doRequest(srv, http.MethodGet, "/readyz", "", nil); rRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /readyz without auth, got %d", rRec.Code)
+	}
+
+	// Failing readinessCheck returns 503 on /readyz while /healthz remains 200
+	unreadySrv, _ := newTestStack(ironic.Config{
+		BasicAuthUser: "metal3",
+		BasicAuthPass: "secret",
+		ReadinessCheck: func(_ context.Context) error {
+			return errors.New("database unreachable")
+		},
+	})
+	if hRec := doRequest(unreadySrv, http.MethodGet, "/healthz", "", nil); hRec.Code != http.StatusOK {
+		t.Fatalf("expected /healthz 200 when unready, got %d", hRec.Code)
+	}
+	if rRec := doRequest(unreadySrv, http.MethodGet, "/readyz", "", nil); rRec.Code != http.StatusServiceUnavailable || !strings.Contains(rRec.Body.String(), "database unreachable") {
+		t.Fatalf("expected /readyz 503 with reason, got %d %s", rRec.Code, rRec.Body.String())
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "http://marto.local/v1/nodes", nil)

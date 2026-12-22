@@ -1,6 +1,7 @@
 package ironic
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
@@ -22,26 +23,28 @@ import (
 
 // Config configures the Ironic v1 HTTP API adapter.
 type Config struct {
-	MinVersion    Microversion
-	MaxVersion    Microversion
-	BasicAuthUser string
-	BasicAuthPass string
-	MediaHandler  http.Handler
-	Metrics       *telemetry.Metrics
-	Logger        *slog.Logger
+	MinVersion     Microversion
+	MaxVersion     Microversion
+	BasicAuthUser  string
+	BasicAuthPass  string
+	MediaHandler   http.Handler
+	ReadinessCheck func(context.Context) error
+	Metrics        *telemetry.Metrics
+	Logger         *slog.Logger
 }
 
 // Server serves the OpenStack Ironic v1 REST API surface required by Metal3 BMO.
 type Server struct {
-	store      store.Store
-	engine     *engine.Engine
-	metrics    *telemetry.Metrics
-	minVersion Microversion
-	maxVersion Microversion
-	authUser   string
-	authPass   string
-	logger     *slog.Logger
-	handler    http.Handler
+	store          store.Store
+	engine         *engine.Engine
+	metrics        *telemetry.Metrics
+	readinessCheck func(context.Context) error
+	minVersion     Microversion
+	maxVersion     Microversion
+	authUser       string
+	authPass       string
+	logger         *slog.Logger
+	handler        http.Handler
 }
 
 func NewServer(st store.Store, eng *engine.Engine, cfg Config) *Server {
@@ -59,18 +62,20 @@ func NewServer(st store.Store, eng *engine.Engine, cfg Config) *Server {
 	}
 
 	s := &Server{
-		store:      st,
-		engine:     eng,
-		metrics:    cfg.Metrics,
-		minVersion: cfg.MinVersion,
-		maxVersion: cfg.MaxVersion,
-		authUser:   cfg.BasicAuthUser,
-		authPass:   cfg.BasicAuthPass,
-		logger:     cfg.Logger,
+		store:          st,
+		engine:         eng,
+		metrics:        cfg.Metrics,
+		readinessCheck: cfg.ReadinessCheck,
+		minVersion:     cfg.MinVersion,
+		maxVersion:     cfg.MaxVersion,
+		authUser:       cfg.BasicAuthUser,
+		authPass:       cfg.BasicAuthPass,
+		logger:         cfg.Logger,
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	mux.HandleFunc("GET /readyz", s.handleReadyz)
 	mux.HandleFunc("GET /metrics", s.metrics.Handler())
 	if cfg.MediaHandler != nil {
 		mux.Handle("/media/", http.StripPrefix("/media/", cfg.MediaHandler))
@@ -162,7 +167,7 @@ func (s *Server) metricsMiddleware(next http.Handler) http.Handler {
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
 		s.metrics.IncHTTPRequest(r.Method, r.URL.Path, rec.status)
-		if r.URL.Path == "/healthz" && rec.status < 400 {
+		if (r.URL.Path == "/healthz" || r.URL.Path == "/readyz") && rec.status < 400 {
 			return
 		}
 		attrs := []any{
@@ -187,6 +192,7 @@ func (s *Server) basicAuthMiddleware(next http.Handler) http.Handler {
 		if s.authUser == "" ||
 			isPublicDiscovery ||
 			p == "/healthz" ||
+			p == "/readyz" ||
 			p == "/metrics" ||
 			strings.HasPrefix(p, "/media/") ||
 			p == "/v1/lookup" ||
@@ -213,6 +219,19 @@ func (s *Server) basicAuthMiddleware(next http.Handler) http.Handler {
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	s.writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
+	if s.readinessCheck != nil {
+		if err := s.readinessCheck(r.Context()); err != nil {
+			s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"status": "not ready",
+				"reason": err.Error(),
+			})
+			return
+		}
+	}
+	s.writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
 
 func (s *Server) baseURL(r *http.Request) string {

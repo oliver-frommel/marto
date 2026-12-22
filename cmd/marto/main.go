@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -29,9 +30,18 @@ import (
 	"github.com/oliver-frommel/marto/internal/workflow"
 )
 
+// Set via -ldflags "-X main.version=... -X main.commit=..." at build time.
+var (
+	version = "dev"
+	commit  = "unknown"
+)
+
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "version", "--version", "-v":
+			fmt.Printf("marto %s (commit %s)\n", version, commit)
+			return
 		case "migrate-from-ironic":
 			runMigrateFromIronic(os.Args[2:])
 			return
@@ -45,6 +55,8 @@ func main() {
 
 func runServer() {
 	var (
+		showVersion          = flag.Bool("version", false, "Print version and exit")
+		logLevelStr          = flag.String("log-level", envOrDefault("MARTO_LOG_LEVEL", "info"), "Log level: debug, info, warn, error")
 		listenAddr           = flag.String("listen", envOrDefault("MARTO_LISTEN", ":6385"), "HTTP(S) listen address")
 		apiURL               = flag.String("api-url", envOrDefault("MARTO_API_URL", "http://localhost:6385"), "Externally reachable marto API URL for IPA callbacks")
 		dbDSN                = flag.String("db", envOrDefault("MARTO_DB", "marto.db"), "Database DSN: 'sqlite:///path' / file path, 'postgres://...', or 'memory'")
@@ -62,8 +74,19 @@ func runServer() {
 		syncInterval         = flag.Duration("power-sync-interval", 60*time.Second, "Periodic BMC power & health sync interval (0 disables)")
 	)
 	flag.Parse()
+	if *showVersion {
+		fmt.Printf("marto %s (commit %s)\n", version, commit)
+		return
+	}
 
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logLevel := parseLogLevel(*logLevelStr)
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
+	riverLevel := slog.LevelWarn
+	if logLevel > riverLevel {
+		riverLevel = logLevel
+	}
+	riverLogger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: riverLevel}))
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -115,10 +138,12 @@ func runServer() {
 	})
 
 	var riverDisp *workflow.RiverDispatcher
-	if sqlStore, ok := st.(store.SQLBacked); ok {
+	var sqlStore store.SQLBacked
+	if s, ok := st.(store.SQLBacked); ok {
+		sqlStore = s
 		riverDisp, err = workflow.NewRiverDispatcher(sqlStore, eng, workflow.RiverConfig{
 			PowerSyncInterval: *syncInterval,
-			Logger:            logger,
+			Logger:            riverLogger,
 		})
 		if err != nil {
 			logger.Error("failed to initialize River workflow engine", "dialect", sqlStore.Dialect(), "err", err)
@@ -134,12 +159,28 @@ func runServer() {
 		eng.StartPowerSync(ctx, *syncInterval)
 	}
 
+	var draining atomic.Bool
+	readinessCheck := func(reqCtx context.Context) error {
+		if draining.Load() {
+			return errors.New("server is shutting down")
+		}
+		if sqlStore != nil {
+			pingCtx, cancel := context.WithTimeout(reqCtx, 2*time.Second)
+			defer cancel()
+			if err := sqlStore.DB().PingContext(pingCtx); err != nil {
+				return fmt.Errorf("database ping failed: %w", err)
+			}
+		}
+		return nil
+	}
+
 	apiServer := ironic.NewServer(st, eng, ironic.Config{
-		BasicAuthUser: *authUser,
-		BasicAuthPass: *authPass,
-		MediaHandler:  mediaMgr.Handler(),
-		Metrics:       metrics,
-		Logger:        logger,
+		BasicAuthUser:  *authUser,
+		BasicAuthPass:  *authPass,
+		MediaHandler:   mediaMgr.Handler(),
+		ReadinessCheck: readinessCheck,
+		Metrics:        metrics,
+		Logger:         logger,
 	})
 
 	httpSrv := &http.Server{
@@ -150,6 +191,8 @@ func runServer() {
 
 	go func() {
 		logger.Info("starting marto Ironic-compatible API server",
+			"version", version,
+			"commit", commit,
 			"listen", *listenAddr,
 			"bmc_driver", *bmcDriver,
 			"media_base_url", *mediaBaseURL,
@@ -170,6 +213,7 @@ func runServer() {
 	}()
 
 	<-ctx.Done()
+	draining.Store(true)
 	logger.Info("shutting down marto")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -267,6 +311,19 @@ func openStore(ctx context.Context, dsn string) (store.Store, error) {
 	default:
 		path := strings.TrimPrefix(dsn, "sqlite://")
 		return sqlite.Open(path)
+	}
+}
+
+func parseLogLevel(raw string) slog.Level {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn", "warning":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
 	}
 }
 
