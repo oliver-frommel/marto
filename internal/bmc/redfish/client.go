@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oliver-frommel/marto/internal/bmc"
-	"github.com/oliver-frommel/marto/internal/domain"
+	"github.com/kubelab-de/marto/internal/bmc"
+	"github.com/kubelab-de/marto/internal/domain"
 )
 
 type transportKey struct {

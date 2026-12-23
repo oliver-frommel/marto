@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"time"
 
-	"github.com/oliver-frommel/marto/internal/domain"
+	"github.com/kubelab-de/marto/internal/domain"
 )
 
 // Dialect identifies the SQL backend behind a SQLBacked store.

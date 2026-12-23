@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oliver-frommel/marto/internal/bmc"
-	"github.com/oliver-frommel/marto/internal/bmc/mock"
-	"github.com/oliver-frommel/marto/internal/domain"
-	"github.com/oliver-frommel/marto/internal/engine"
-	"github.com/oliver-frommel/marto/internal/store/memory"
-	"github.com/oliver-frommel/marto/internal/telemetry"
+	"github.com/kubelab-de/marto/internal/bmc"
+	"github.com/kubelab-de/marto/internal/bmc/mock"
+	"github.com/kubelab-de/marto/internal/domain"
+	"github.com/kubelab-de/marto/internal/engine"
+	"github.com/kubelab-de/marto/internal/store/memory"
+	"github.com/kubelab-de/marto/internal/telemetry"
 )
 
 // blackoutBMC wraps mock.Driver and simulates a temporary iDRAC HTTPS blackout

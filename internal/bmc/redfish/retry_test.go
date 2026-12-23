@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oliver-frommel/marto/internal/bmc"
-	"github.com/oliver-frommel/marto/internal/bmc/redfish"
-	"github.com/oliver-frommel/marto/internal/domain"
+	"github.com/kubelab-de/marto/internal/bmc"
+	"github.com/kubelab-de/marto/internal/bmc/redfish"
+	"github.com/kubelab-de/marto/internal/domain"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

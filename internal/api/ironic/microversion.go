@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/oliver-frommel/marto/internal/domain"
+	"github.com/kubelab-de/marto/internal/domain"
 )
 
 const (

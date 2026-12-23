@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/oliver-frommel/marto/internal/agent"
-	"github.com/oliver-frommel/marto/internal/domain"
-	"github.com/oliver-frommel/marto/internal/engine"
+	"github.com/kubelab-de/marto/internal/agent"
+	"github.com/kubelab-de/marto/internal/domain"
+	"github.com/kubelab-de/marto/internal/engine"
 )
 
 // handleLookup handles GET /v1/lookup?addresses=...&node_uuid=... and POST /v1/lookup

@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/oliver-frommel/marto/internal/media"
-	"github.com/oliver-frommel/marto/internal/store/memory"
+	"github.com/kubelab-de/marto/internal/media"
+	"github.com/kubelab-de/marto/internal/store/memory"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

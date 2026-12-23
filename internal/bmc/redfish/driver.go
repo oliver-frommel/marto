@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/oliver-frommel/marto/internal/bmc"
-	"github.com/oliver-frommel/marto/internal/bmc/redfish/idrac"
-	"github.com/oliver-frommel/marto/internal/domain"
+	"github.com/kubelab-de/marto/internal/bmc"
+	"github.com/kubelab-de/marto/internal/bmc/redfish/idrac"
+	"github.com/kubelab-de/marto/internal/domain"
 )
 
 // Driver implements bmc.Driver over DMTF Redfish with Tier-1 Dell iDRAC9/iDRAC10 quirks,

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oliver-frommel/marto/internal/domain"
-	"github.com/oliver-frommel/marto/internal/store"
-	"github.com/oliver-frommel/marto/internal/store/sqlite"
+	"github.com/kubelab-de/marto/internal/domain"
+	"github.com/kubelab-de/marto/internal/store"
+	"github.com/kubelab-de/marto/internal/store/sqlite"
 )
 
 func TestSQLiteWALPersistenceAndCascade(t *testing.T) {

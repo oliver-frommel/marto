@@ -1,4 +1,4 @@
-module github.com/oliver-frommel/marto
+module github.com/kubelab-de/marto
 
 go 1.26.0
 

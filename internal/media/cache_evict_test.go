@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oliver-frommel/marto/internal/media"
+	"github.com/kubelab-de/marto/internal/media"
 )
 
 type staticRoundTripper struct {

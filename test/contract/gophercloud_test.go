@@ -15,14 +15,14 @@ import (
 	"github.com/gophercloud/gophercloud/v2/openstack/baremetal/v1/ports"
 	"github.com/gophercloud/gophercloud/v2/openstack/utils"
 
-	"github.com/oliver-frommel/marto/internal/agent/ipa"
-	"github.com/oliver-frommel/marto/internal/api/ironic"
-	"github.com/oliver-frommel/marto/internal/bmc/mock"
-	"github.com/oliver-frommel/marto/internal/bmc/redfish"
-	"github.com/oliver-frommel/marto/internal/engine"
-	"github.com/oliver-frommel/marto/internal/idracsim"
-	"github.com/oliver-frommel/marto/internal/store/sqlite"
-	"github.com/oliver-frommel/marto/internal/telemetry"
+	"github.com/kubelab-de/marto/internal/agent/ipa"
+	"github.com/kubelab-de/marto/internal/api/ironic"
+	"github.com/kubelab-de/marto/internal/bmc/mock"
+	"github.com/kubelab-de/marto/internal/bmc/redfish"
+	"github.com/kubelab-de/marto/internal/engine"
+	"github.com/kubelab-de/marto/internal/idracsim"
+	"github.com/kubelab-de/marto/internal/store/sqlite"
+	"github.com/kubelab-de/marto/internal/telemetry"
 )
 
 // inMemoryTransport routes real Gophercloud v2 HTTP requests directly to

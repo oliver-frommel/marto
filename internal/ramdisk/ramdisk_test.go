@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/oliver-frommel/marto/internal/ramdisk"
+	"github.com/kubelab-de/marto/internal/ramdisk"
 )
 
 type bytesRT struct{ body []byte }

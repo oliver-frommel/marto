@@ -8,14 +8,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oliver-frommel/marto/internal/api/ironic"
-	"github.com/oliver-frommel/marto/internal/bmc/mock"
-	"github.com/oliver-frommel/marto/internal/domain"
-	"github.com/oliver-frommel/marto/internal/engine"
-	"github.com/oliver-frommel/marto/internal/migrate"
-	"github.com/oliver-frommel/marto/internal/store/memory"
-	"github.com/oliver-frommel/marto/internal/store/sqlite"
-	"github.com/oliver-frommel/marto/internal/telemetry"
+	"github.com/kubelab-de/marto/internal/api/ironic"
+	"github.com/kubelab-de/marto/internal/bmc/mock"
+	"github.com/kubelab-de/marto/internal/domain"
+	"github.com/kubelab-de/marto/internal/engine"
+	"github.com/kubelab-de/marto/internal/migrate"
+	"github.com/kubelab-de/marto/internal/store/memory"
+	"github.com/kubelab-de/marto/internal/store/sqlite"
+	"github.com/kubelab-de/marto/internal/telemetry"
 )
 
 type handlerTransport struct{ h http.Handler }

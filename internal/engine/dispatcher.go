@@ -3,7 +3,7 @@ package engine
 import (
 	"context"
 
-	"github.com/oliver-frommel/marto/internal/domain"
+	"github.com/kubelab-de/marto/internal/domain"
 )
 
 // ProvisionTask is a durable workflow payload representing a node FSM transition.

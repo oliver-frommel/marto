@@ -12,8 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/oliver-frommel/marto/internal/domain"
-	"github.com/oliver-frommel/marto/internal/store"
+	"github.com/kubelab-de/marto/internal/domain"
+	"github.com/kubelab-de/marto/internal/store"
 )
 
 const schemaV1 = `

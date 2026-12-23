@@ -16,9 +16,9 @@ import (
 	"github.com/riverqueue/river/rivermigrate"
 	"github.com/riverqueue/river/rivertype"
 
-	"github.com/oliver-frommel/marto/internal/domain"
-	"github.com/oliver-frommel/marto/internal/engine"
-	"github.com/oliver-frommel/marto/internal/store"
+	"github.com/kubelab-de/marto/internal/domain"
+	"github.com/kubelab-de/marto/internal/engine"
+	"github.com/kubelab-de/marto/internal/store"
 )
 
 // nodeJobTag formats a node UUID into a valid River tag matching \A[\w][\w\-]+[\w]\z.

@@ -22,7 +22,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oliver-frommel/marto/internal/store"
+	"github.com/kubelab-de/marto/internal/store"
 )
 
 type refLock struct {

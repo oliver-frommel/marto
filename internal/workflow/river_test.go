@@ -13,14 +13,14 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
-	"github.com/oliver-frommel/marto/internal/agent/ipa"
-	"github.com/oliver-frommel/marto/internal/bmc/mock"
-	"github.com/oliver-frommel/marto/internal/domain"
-	"github.com/oliver-frommel/marto/internal/engine"
-	"github.com/oliver-frommel/marto/internal/store/postgres"
-	"github.com/oliver-frommel/marto/internal/store/sqlite"
-	"github.com/oliver-frommel/marto/internal/telemetry"
-	"github.com/oliver-frommel/marto/internal/workflow"
+	"github.com/kubelab-de/marto/internal/agent/ipa"
+	"github.com/kubelab-de/marto/internal/bmc/mock"
+	"github.com/kubelab-de/marto/internal/domain"
+	"github.com/kubelab-de/marto/internal/engine"
+	"github.com/kubelab-de/marto/internal/store/postgres"
+	"github.com/kubelab-de/marto/internal/store/sqlite"
+	"github.com/kubelab-de/marto/internal/telemetry"
+	"github.com/kubelab-de/marto/internal/workflow"
 )
 
 func waitJobCompleted(t *testing.T, ch <-chan *river.Event) {

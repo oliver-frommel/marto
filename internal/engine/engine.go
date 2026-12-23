@@ -8,12 +8,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oliver-frommel/marto/internal/agent"
-	"github.com/oliver-frommel/marto/internal/bmc"
-	"github.com/oliver-frommel/marto/internal/domain"
-	"github.com/oliver-frommel/marto/internal/media"
-	"github.com/oliver-frommel/marto/internal/store"
-	"github.com/oliver-frommel/marto/internal/telemetry"
+	"github.com/kubelab-de/marto/internal/agent"
+	"github.com/kubelab-de/marto/internal/bmc"
+	"github.com/kubelab-de/marto/internal/domain"
+	"github.com/kubelab-de/marto/internal/media"
+	"github.com/kubelab-de/marto/internal/store"
+	"github.com/kubelab-de/marto/internal/telemetry"
 )
 
 // ProvisionRequest captures the payload of PUT /v1/nodes/{id}/states/provision.

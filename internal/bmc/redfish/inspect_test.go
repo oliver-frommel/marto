@@ -7,9 +7,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/oliver-frommel/marto/internal/bmc"
-	"github.com/oliver-frommel/marto/internal/bmc/redfish"
-	"github.com/oliver-frommel/marto/internal/idracsim"
+	"github.com/kubelab-de/marto/internal/bmc"
+	"github.com/kubelab-de/marto/internal/bmc/redfish"
+	"github.com/kubelab-de/marto/internal/idracsim"
 )
 
 type handlerTransport struct {

@@ -3,7 +3,7 @@ package bmc
 import (
 	"context"
 
-	"github.com/oliver-frommel/marto/internal/domain"
+	"github.com/kubelab-de/marto/internal/domain"
 )
 
 // Endpoint holds connection parameters parsed from node.driver_info.

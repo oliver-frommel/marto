@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oliver-frommel/marto/internal/domain"
-	"github.com/oliver-frommel/marto/internal/store"
-	"github.com/oliver-frommel/marto/internal/store/postgres"
+	"github.com/kubelab-de/marto/internal/domain"
+	"github.com/kubelab-de/marto/internal/store"
+	"github.com/kubelab-de/marto/internal/store/postgres"
 )
 
 // Compile-time interface assertions ensuring postgres.Store satisfies both SQLBacked and SyncClaimer.

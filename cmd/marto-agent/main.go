@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/oliver-frommel/marto/internal/ramdisk"
+	"github.com/kubelab-de/marto/internal/ramdisk"
 )
 
 func main() {

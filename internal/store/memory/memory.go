@@ -7,8 +7,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/oliver-frommel/marto/internal/domain"
-	"github.com/oliver-frommel/marto/internal/store"
+	"github.com/kubelab-de/marto/internal/domain"
+	"github.com/kubelab-de/marto/internal/store"
 )
 
 // Store is a thread-safe in-memory store used for Phase 0 contract testing.

@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oliver-frommel/marto/internal/agent"
+	"github.com/kubelab-de/marto/internal/agent"
 )
 
 // Config configures the native Go ramdisk agent (marto-agent).

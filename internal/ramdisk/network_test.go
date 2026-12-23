@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/oliver-frommel/marto/internal/ramdisk"
+	"github.com/kubelab-de/marto/internal/ramdisk"
 )
 
 func TestLoadBootConfigAndPlanNetworkCommands(t *testing.T) {

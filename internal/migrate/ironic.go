@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/oliver-frommel/marto/internal/domain"
-	"github.com/oliver-frommel/marto/internal/store"
+	"github.com/kubelab-de/marto/internal/domain"
+	"github.com/kubelab-de/marto/internal/store"
 )
 
 // IronicImportConfig configures a zero-reboot live state import from OpenStack Ironic.

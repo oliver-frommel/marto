@@ -15,11 +15,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/oliver-frommel/marto/internal/bmc"
-	"github.com/oliver-frommel/marto/internal/domain"
-	"github.com/oliver-frommel/marto/internal/engine"
-	"github.com/oliver-frommel/marto/internal/store"
-	"github.com/oliver-frommel/marto/internal/telemetry"
+	"github.com/kubelab-de/marto/internal/bmc"
+	"github.com/kubelab-de/marto/internal/domain"
+	"github.com/kubelab-de/marto/internal/engine"
+	"github.com/kubelab-de/marto/internal/store"
+	"github.com/kubelab-de/marto/internal/telemetry"
 )
 
 // Config configures the Ironic v1 HTTP API adapter.

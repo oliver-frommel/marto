@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/oliver-frommel/marto/internal/agent"
+	"github.com/kubelab-de/marto/internal/agent"
 )
 
 // Client communicates with an in-band Ironic Python Agent (IPA) ramdisk

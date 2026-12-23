@@ -7,7 +7,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/oliver-frommel/marto/internal/idracsim"
+	"github.com/kubelab-de/marto/internal/idracsim"
 )
 
 func main() {

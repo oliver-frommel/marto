@@ -54,7 +54,7 @@ spec:
               app.kubernetes.io/name: marto
       containers:
         - name: marto
-          image: ghcr.io/oliver-frommel/marto:latest
+          image: ghcr.io/kubelab-de/marto:latest
           imagePullPolicy: IfNotPresent
           args:
             - --listen=:6385

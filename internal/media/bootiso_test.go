@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/oliver-frommel/marto/internal/media"
+	"github.com/kubelab-de/marto/internal/media"
 )
 
 func buildSyntheticBaseBootISO(t *testing.T) string {

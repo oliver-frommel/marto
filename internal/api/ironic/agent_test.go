@@ -11,14 +11,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oliver-frommel/marto/internal/agent/ipa"
-	"github.com/oliver-frommel/marto/internal/api/ironic"
-	"github.com/oliver-frommel/marto/internal/bmc/mock"
-	"github.com/oliver-frommel/marto/internal/domain"
-	"github.com/oliver-frommel/marto/internal/engine"
-	"github.com/oliver-frommel/marto/internal/media"
-	"github.com/oliver-frommel/marto/internal/store/memory"
-	"github.com/oliver-frommel/marto/internal/telemetry"
+	"github.com/kubelab-de/marto/internal/agent/ipa"
+	"github.com/kubelab-de/marto/internal/api/ironic"
+	"github.com/kubelab-de/marto/internal/bmc/mock"
+	"github.com/kubelab-de/marto/internal/domain"
+	"github.com/kubelab-de/marto/internal/engine"
+	"github.com/kubelab-de/marto/internal/media"
+	"github.com/kubelab-de/marto/internal/store/memory"
+	"github.com/kubelab-de/marto/internal/telemetry"
 )
 
 // fakeIPARamdisk simulates an in-band Ironic Python Agent listening on :9999/v1/commands.
